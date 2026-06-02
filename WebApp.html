@@ -447,9 +447,16 @@
 
       <!-- PLAN CARD — selalu tampil kecuali locked -->
       <div id="plan-card" class="card hidden">
-        <div class="field" style="margin-bottom:10px">
-          <label>Plan Jam Kerja Hari Ini</label>
-          <select id="sel-plan"></select>
+        <label style="display:block;margin-bottom:8px">Plan Jam Kerja Hari Ini <span style="font-weight:400;font-size:12px">(format 24 jam)</span></label>
+        <div style="display:flex;gap:10px;margin-bottom:10px">
+          <div class="field" style="flex:1">
+            <label>Start</label>
+            <input type="time" id="inp-plan-start">
+          </div>
+          <div class="field" style="flex:1">
+            <label>End</label>
+            <input type="time" id="inp-plan-end">
+          </div>
         </div>
         <button class="btn btn-outline" id="btn-plan" onclick="submitPlan()">💾&nbsp; Simpan Plan</button>
       </div>
@@ -457,7 +464,7 @@
       <!-- STATE: blank -->
       <div id="state-blank" class="card hidden">
         <div id="hadir-plan-hint" class="alert alert-warn hidden">
-          ⚠️ Pilih plan jam kerja dan klik <b>Simpan Plan</b> dulu untuk mencatat kehadiran.
+          ⚠️ Isi plan jam kerja (start & end) dan klik <b>Simpan Plan</b> dulu untuk mencatat kehadiran.
         </div>
         <button id="btn-hadir" class="btn btn-primary" onclick="goHadir()">🟢&nbsp; Saya Hadir</button>
         <button class="btn btn-outline" style="margin-top:10px" onclick="goTidakHadir()">📝&nbsp; Tidak Hadir</button>
@@ -598,19 +605,15 @@
     applyState(d);
   }
 
-  // ── Isi dropdown plan dari opsi server ───────────────────────────────
+  // ── Isi input plan (start & end) dari nilai tersimpan ────────────────
   function renderPlanCard(d) {
-    var sel = el('sel-plan');
-    sel.innerHTML = '';
-    var opts = d.planOptions || [];
-    opts.forEach(function (opt) {
-      var o = document.createElement('option');
-      o.value = opt; o.textContent = opt;
-      if (opt === d.plan) o.selected = true;
-      sel.appendChild(o);
-    });
-    // Tampilkan card hanya jika tidak locked dan ada opsi
-    if (!d.locked && opts.length > 0) show('plan-card');
+    var start = '', end = '';
+    var parts = String(d.plan || '').split(' - ');
+    if (parts.length === 2) { start = parts[0].trim(); end = parts[1].trim(); }
+    el('inp-plan-start').value = start;
+    el('inp-plan-end').value   = end;
+    // Tampilkan card hanya jika tidak locked
+    if (!d.locked) show('plan-card');
     else hide('plan-card');
   }
 
@@ -906,8 +909,14 @@
   // ── Submit: pilih plan jam kerja ─────────────────────────────────────
   function submitPlan() {
     hide('n-ok'); hide('n-err');
-    var plan = el('sel-plan').value;
-    if (!plan) { showErr('Pilih plan terlebih dahulu.'); return; }
+    var start = el('inp-plan-start').value.trim();
+    var end   = el('inp-plan-end').value.trim();
+    var reTime = /^([01]\d|2[0-3]):[0-5]\d$/;
+    if (!start || !end) { showErr('Plan start dan end wajib diisi.'); return; }
+    if (!reTime.test(start) || !reTime.test(end)) {
+      showErr('Format jam tidak valid. Gunakan HH:MM, contoh: 08:00'); return;
+    }
+    var plan = start + ' - ' + end;
     var btn = el('btn-plan');
     setLoading(btn, true, 'Menyimpan…');
     showOverlay('Menyimpan plan…');

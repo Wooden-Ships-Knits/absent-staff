@@ -208,13 +208,8 @@ function setupValidasiBaris(sheet, startRow, numRows) {
       .setAllowInvalid(false).build()
   );
 
-  // S: PLAN (admin only — dropdown dari CONFIG.PLAN_JAM)
-  sheet.getRange(startRow, COL_PLAN, numRows, 1).setDataValidation(
-    SpreadsheetApp.newDataValidation()
-      .requireValueInList(CONFIG.PLAN_JAM, true)
-      .setHelpText('Pilih plan jam kerja hari ini')
-      .setAllowInvalid(true).build()
-  );
+  // S: PLAN (admin only — input bebas start-end via WebApp, tanpa dropdown)
+  sheet.getRange(startRow, COL_PLAN, numRows, 1).clearDataValidations();
 }
 
 // ── setupValidasi — Pasang validasi ke seluruh sheet ──────────────────

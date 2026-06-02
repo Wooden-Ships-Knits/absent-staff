@@ -118,7 +118,6 @@ function getDataHariIni() {
       catatanPulangAwal: String(rowData[COL_PULANG_AWAL  - 1] || ''),
     },
     plan        : String(rowData[COL_PLAN - 1] || ''),
-    planOptions : CONFIG.PLAN_JAM,
   };
 }
 
@@ -346,10 +345,12 @@ function _doSubmitAbsensi(email, payload) {
     }
 
   } else if (payload.type === 'plan') {
-    // ── Pilih plan jam kerja ──
-    const allowed = CONFIG.PLAN_JAM;
-    if (!allowed.includes(payload.plan)) throw new Error('Pilihan plan tidak valid.');
-    sheet.getRange(row, COL_PLAN).setValue(payload.plan);
+    // ── Input plan jam kerja (start - end) ──
+    const plan = String(payload.plan || '').trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d - ([01]\d|2[0-3]):[0-5]\d$/.test(plan)) {
+      throw new Error('Format plan tidak valid. Gunakan HH:MM - HH:MM.');
+    }
+    sheet.getRange(row, COL_PLAN).setValue(plan);
 
   } else if (payload.type === 'deleteJam') {
     // ── Hapus satu kolom jam (untuk koreksi salah input) ──
