@@ -1,13 +1,163 @@
 // ═══════════════════════════════════════════════════════════════════════
-// LOCK.JS — Penguncian baris dan pengingat jam pulang
+// LOCK.JS — Aturan "baris terkunci setelah pulang" + pengingat jam pulang
 //
 // Berisi:
+//   _extractHM()             — normalisasi nilai jam dari Sheets → {h, m}
+//   _menitSejakPulang()      — berapa menit sejak event pulang terjadi
+//   _barisSudahTerkunci()    — SATU sumber kebenaran aturan penguncian
+//   _belumTutupShift()       — baris yang jam pulangnya belum diisi
+//   _barisBelumTutupDi()     — cari baris belum tutup di sepotong data sheet
+//   _hitungSegmenKunci()     — pecah rentang baris jadi segmen, lewati yang terbuka
 //   cekBelumIsiPulang()      — reminder sore untuk staf yang belum isi pulang
-//   lockBarisWebSudahPulang() — kunci baris 30 menit setelah jam pulang diisi
+//
+// DUA titik penegakan memakai _barisSudahTerkunci() yang sama:
+//   1. Web App — _webIsLocked() di WebAppServer.js menolak submit
+//   2. Sheet   — onEditInstalled() di Triggers.js menolak edit, seketika
+// Keduanya berbiaya nol. Lihat catatan di bagian bawah file soal kenapa tidak
+// ada lapis ketiga berbasis proteksi range.
 // ═══════════════════════════════════════════════════════════════════════
 
+// ── _extractHM — Normalisasi nilai jam dari sel Sheets ────────────────
+// Sheets menyimpan jam dalam tiga bentuk berbeda tergantung bagaimana nilainya
+// masuk: objek Date, angka fraksi hari (0.708 = 17:00), atau string "HH:mm".
+// Versi lama fungsi ini TIDAK menangani angka fraksi — padahal itu bentuk
+// paling umum untuk sel berformat jam — sehingga baris yang jamnya tersimpan
+// sebagai angka selalu dianggap "format tidak valid" dan tidak pernah dikunci.
+// Return: { h, m } atau null kalau nilainya bukan jam yang bisa dibaca.
+function _extractHM(val) {
+  if (val instanceof Date) return { h: val.getHours(), m: val.getMinutes() };
+
+  if (typeof val === 'number' && val > 0 && val < 2) {
+    const totalMenit = Math.round(val * 1440);
+    return { h: Math.floor(totalMenit / 60) % 24, m: totalMenit % 60 };
+  }
+
+  if (typeof val === 'string' && val.includes(':')) {
+    const parts = val.split(':');
+    const h = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10);
+    if (isNaN(h) || isNaN(m)) return null;
+    return { h: h, m: m };
+  }
+
+  return null;
+}
+
+// ── _menitSejakPulang — Berapa menit sejak event pulang benar-benar terjadi ─
+// tglBaris dipakai sebagai jangkar tanggal, bukan "hari ini", supaya baris
+// lama tetap dihitung benar. Untuk shift malam (jam pulang < jam masuk),
+// clock-out terjadi di hari BERIKUTNYA setelah tanggal baris.
+// Return: jumlah menit (>= 0), atau null kalau jam pulang belum diisi / tidak
+// terbaca / event-nya masih di masa depan (mis. jam diisi maju).
+function _menitSejakPulang(pulangVal, masukVal, tglBaris, now) {
+  const pulangHM = _extractHM(pulangVal);
+  if (!pulangHM) return null;
+
+  const dasar = (tglBaris instanceof Date) ? tglBaris : now;
+  const tgl   = new Date(dasar.getFullYear(), dasar.getMonth(), dasar.getDate());
+
+  const masukHM = _extractHM(masukVal);
+  if (masukHM) {
+    const pMin = pulangHM.h * 60 + pulangHM.m;
+    const mMin = masukHM.h  * 60 + masukHM.m;
+    if (pMin < mMin) tgl.setDate(tgl.getDate() + 1);   // lintas tengah malam
+  }
+
+  const jamPulang = new Date(
+    tgl.getFullYear(), tgl.getMonth(), tgl.getDate(), pulangHM.h, pulangHM.m, 0
+  );
+
+  if (jamPulang > now) return null;   // diisi maju — event-nya belum terjadi
+  return (now - jamPulang) / 60000;
+}
+
+// ── _barisSudahTerkunci — Aturan penguncian, satu sumber kebenaran ────
+// Ambang waktunya CONFIG.SELISIH_MENIT_LOCK (Config.js).
+function _barisSudahTerkunci(pulangVal, masukVal, tglBaris, now) {
+  const menit = _menitSejakPulang(pulangVal, masukVal, tglBaris, now || new Date());
+  return menit !== null && menit >= CONFIG.SELISIH_MENIT_LOCK;
+}
+
+// ── _belumTutupShift — Baris yang shift-nya belum ditutup ────────────
+// True kalau jam masuk sudah diisi tapi jam pulang masih kosong — staf sedang
+// atau baru selesai bekerja dan belum sempat clock-out.
+//
+// Predikat ini dipakai proteksi hari lampau (_bersihkanProteksiLama dan
+// _segelSheetBulanLewat di Append.js) untuk MELEWATI baris tersebut saat
+// mengunci. Tanpa itu, staf yang lembur melewati tengah malam kehilangan
+// aksesnya ke barisnya sendiri pukul 00:05 — persis sebelum ia sempat mengisi
+// jam pulang. Setiap baris yang diarahkan _findRowForUser() (WebAppServer.js)
+// ke "shift kemarin" memenuhi predikat ini, jadi kalau Web App menyuruh
+// menulis ke suatu baris, proteksi pasti mengizinkannya. Kebalikannya tidak:
+// Web App juga membatasi BATAS_JAM_SHIFT jam sejak masuk, sedangkan lubang
+// proteksi tetap terbuka sehari penuh supaya jam pulang yang benar masih bisa
+// diisi langsung di sheet.
+//
+// Nilai 0 (tengah malam sebagai fraksi hari) dihitung TERISI — karena itu
+// pengecekannya membandingkan ke '', null, dan undefined, bukan falsy.
+function _belumTutupShift(masukVal, pulangVal) {
+  const terisi = v => v !== '' && v !== null && v !== undefined;
+  return terisi(masukVal) && !terisi(pulangVal);
+}
+
+// ── _barisBelumTutupDi — Nomor baris sheet yang belum tutup shift ────
+// data          : hasil getValues() satu blok baris penuh (A s/d V)
+// barisPertama  : nomor baris SHEET untuk data[0]
+// sejakTanggal  : opsional. Baris bertanggal SEBELUM tanggal ini tidak
+//                 dihitung "belum tutup" — tetap dikunci walau jam pulangnya
+//                 kosong. Pemanggil mengisinya dengan tanggal KEMARIN.
+//
+// Kenapa dibatasi: tujuan lubang proteksi hanya memberi staf shift malam
+// kesempatan clock-out di baris kemarin (sama dengan _findRowForUser di
+// WebAppServer.js yang hanya melihat baris kemarin). Tanpa batas ini, baris
+// mana pun yang lupa diisi jam pulang — termasuk dari minggu atau bulan lalu —
+// terbuka selamanya dan bisa diubah staf kapan saja.
+// Return: array nomor baris sheet (bukan indeks array).
+function _barisBelumTutupDi(data, barisPertama, sejakTanggal) {
+  const hasil = [];
+  for (let i = 0; i < data.length; i++) {
+    if (sejakTanggal && isPast(data[i][COL_TANGGAL - 1], sejakTanggal)) continue;
+    if (_belumTutupShift(data[i][COL_MASUK - 1], data[i][COL_PULANG - 1])) {
+      hasil.push(barisPertama + i);
+    }
+  }
+  return hasil;
+}
+
+// ── _tanggalKemarin — Tanggal kemarin relatif terhadap `today` (jam 12:00) ─
+function _tanggalKemarin(today) {
+  return new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 12, 0, 0);
+}
+
+// ── _hitungSegmenKunci — Pecah rentang baris jadi segmen bersambung ──
+// Mengembalikan potongan-potongan [barisMulai..barisAkhir] yang TIDAK memuat
+// satu pun baris di `dikecualikan`. Dipakai untuk memasang proteksi hari lampau
+// sebagai beberapa proteksi bersambung yang "melubangi" baris belum-tutup,
+// bukan satu proteksi utuh.
+//
+// Kenapa dilubangi, bukan sekadar memundurkan batas akhir: memundurkan batas
+// akan ikut membuka SEMUA baris sesudah baris terbuka pertama — termasuk baris
+// staf lain yang sudah tutup. Dengan melubangi, yang kehilangan proteksi keras
+// hanya baris yang memang masih perlu diisi.
+// Return: [{ baris, tinggi }, ...] — kosong kalau rentangnya habis / tak valid.
+function _hitungSegmenKunci(barisMulai, barisAkhir, dikecualikan) {
+  const lewati = new Set(dikecualikan || []);
+  const segmen = [];
+  let awal = null;
+
+  for (let r = barisMulai; r <= barisAkhir; r++) {
+    if (lewati.has(r)) {
+      if (awal !== null) { segmen.push({ baris: awal, tinggi: r - awal }); awal = null; }
+      continue;
+    }
+    if (awal === null) awal = r;
+  }
+  if (awal !== null) segmen.push({ baris: awal, tinggi: barisAkhir - awal + 1 });
+
+  return segmen;
+}
+
 // ── cekBelumIsiPulang — Reminder sore ────────────────────────────────
-// Dipanggil via trigger setiap pukul JAM_REMINDER (default 17:00).
 // Cari staf yang status = Hadir, sudah isi masuk, tapi belum isi pulang.
 function cekBelumIsiPulang() {
   _requireAdmin();
@@ -47,127 +197,26 @@ function cekBelumIsiPulang() {
   }
 }
 
-// ── lockBarisWebSudahPulang — Kunci baris setelah 30 menit pulang ─────
-// Dipanggil via trigger setiap jam.
-// Logic per baris:
-//   - Status = Hadir DAN kolom K (Pulang) sudah terisi
-//   - Selisih waktu sekarang vs jam pulang >= 30 menit
-//   → Ganti proteksi menjadi hanya owner + admin (staf tidak bisa edit lagi)
-function lockBarisWebSudahPulang() {
-  _loadSettings();
-  _requireAdmin();
-  for (const divisi of CONFIG.DIVISI) {
-    const sheet = getSheetAktifDivisi(divisi);
-    if (!sheet) continue;
-
-    const now       = new Date();
-    const today     = getToday();
-    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 12, 0, 0);
-    const data      = sheet.getDataRange().getValues();
-
-    // Ambil semua proteksi sekali di luar loop (lebih efisien)
-    const allProtections = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE);
-    const adminEmails    = CONFIG.ADMIN_EMAILS;
-
-    // Helper: ekstrak {h, m} dari nilai cell jam (Date object atau "HH:mm" string)
-    const _extractHM = (val) => {
-      if (val instanceof Date) return { h: val.getHours(), m: val.getMinutes() };
-      if (typeof val === 'string' && val.includes(':')) {
-        const parts = val.split(':');
-        return { h: parseInt(parts[0]), m: parseInt(parts[1]) };
-      }
-      return null;
-    };
-
-    for (let i = 3; i < data.length; i++) {
-      const row    = i + 1;
-      const tgl    = data[i][0];
-      const nama   = String(data[i][COL_NAMA   - 1]).trim();
-      const status = String(data[i][COL_STATUS - 1]).trim();
-      const masuk  = data[i][COL_MASUK  - 1];
-      const pulang = data[i][COL_PULANG - 1];
-      const email  = String(data[i][COL_EMAIL  - 1]).trim();
-
-      // Skip baris bukan hari ini DAN bukan kemarin
-      // Baris kemarin diproses untuk dukung shift malam (pulang diisi besok pagi)
-      if (!tgl) continue;
-      const isToday     = isSameDate(tgl, today);
-      const isYesterday = isSameDate(tgl, yesterday);
-      if (!isToday && !isYesterday) continue;
-
-      // Skip jika bukan Hadir atau pulang belum diisi
-      if (status.toLowerCase() !== 'hadir' || !pulang) continue;
-
-      // Parse jam pulang
-      const pulangHM = _extractHM(pulang);
-      if (!pulangHM) {
-        Logger.log('❌ Format pulang tidak valid: ' + pulang + ' baris ' + row);
-        continue;
-      }
-
-      // Tentukan tanggal kalender dari event pulang:
-      //  - Baris hari ini → pulang event di hari ini
-      //  - Baris kemarin + pulang<masuk (lintas tengah malam) → pulang event di hari ini
-      //  - Baris kemarin + pulang>=masuk (day shift yg belum sempat dikunci) → pulang event di kemarin
-      let pulangDate;
-      if (isToday) {
-        pulangDate = today;
-      } else {
-        const masukHM = _extractHM(masuk);
-        if (masukHM) {
-          const pulangMins = pulangHM.h * 60 + pulangHM.m;
-          const masukMins  = masukHM.h  * 60 + masukHM.m;
-          pulangDate = (pulangMins < masukMins) ? today : yesterday;
-        } else {
-          pulangDate = yesterday;
-        }
-      }
-
-      const jamPulang = new Date(
-        pulangDate.getFullYear(), pulangDate.getMonth(), pulangDate.getDate(),
-        pulangHM.h, pulangHM.m, 0
-      );
-
-      // Koreksi jika jam pulang masih di masa depan (mis. diisi maju)
-      if (jamPulang > now) {
-        Logger.log('⏳ ' + nama + ' (baris ' + row + '): pulang masih di masa depan (' +
-          Utilities.formatDate(jamPulang, CONFIG.TIMEZONE, 'HH:mm') + '), skip lock');
-        continue;
-      }
-
-      const selisihMenit = (now - jamPulang) / 60000;
-      if (selisihMenit < CONFIG.SELISIH_MENIT_LOCK) {
-        Logger.log('⏳ ' + nama + ' (baris ' + row + ') belum ' +
-          CONFIG.SELISIH_MENIT_LOCK + ' menit (' +
-          Math.round(selisihMenit) + ' menit)');
-        continue;
-      }
-
-      
-      // Hapus proteksi lama pada baris ini
-      const existingProt = allProtections.find(prot => {
-        const r = prot.getRange();
-        return row >= r.getRow() && row <= r.getLastRow();
-      });
-      if (existingProt) {
-        Logger.log('🗑 Hapus proteksi lama baris ' + row);
-        existingProt.remove();
-      }
-
-      // Buat proteksi baru — seluruh baris, hanya admin
-      const rowRange = sheet.getRange(row + ':' + row);
-      const newProt  = rowRange.protect();
-      newProt.setDescription(nama + ' — terkunci ' + now.toTimeString().slice(0,5));
-      newProt.removeEditors(newProt.getEditors());
-
-      // Tambah owner + semua admin email
-      const owner = Session.getEffectiveUser();
-      newProt.addEditor(owner);
-      for (const adminEmail of adminEmails) {
-        try { newProt.addEditor(adminEmail); } catch(e) {}
-      }
-
-      Logger.log('🔒 Terkunci: ' + nama + ' baris ' + row);
-    }
-  }
-}
+// ── CATATAN: lockBarisWebSudahPulang() SUDAH DIHAPUS ───────────────
+//
+// Penguncian setelah jam pulang kini ditegakkan seluruhnya oleh dua titik di
+// atas — _webIsLocked() untuk Web App dan onEditInstalled() untuk edit langsung
+// di sheet. Keduanya berbiaya nol dan berlaku SEKETIKA, bukan menunggu jadwal.
+//
+// Fungsi lamanya memasang proteksi range per baris dan mengandung lima bug yang
+// membuatnya gagal setiap kali jalan: snapshot proteksi basi lalu di-remove dua
+// kali, find() yang membuang proteksi salah sehingga menumpuk tiap jam,
+// penghapusan kunci hari lampau, tanpa LockService padahal jadwalnya bentrok
+// dengan append, dan tidak idempoten. Trigger-nya sendiri ternyata tidak pernah
+// terpasang, jadi fitur itu memang tidak pernah berjalan sekali pun.
+//
+// Sempat ditulis ulang agar proteksi per staf mencabut izin staf saat barisnya
+// terkunci. Itu dibatalkan setelah dihitung: mencabut lalu mengembalikan izin
+// memakan 4 tulis ACL per staf per hari (~160 detik per staf) — muat untuk 2
+// staf, melewati batas 6 menit di sekitar 10 staf. Menukar kegagalan lama
+// dengan kegagalan yang sama di tempat berbeda bukan perbaikan.
+//
+// Kalau suatu saat lapis proteksi keras untuk penguncian ini benar-benar
+// dibutuhkan, prasyaratnya adalah menurunkan biaya tulis ACL lebih dulu —
+// misalnya lewat executeAs USER_DEPLOYING sehingga staf tidak perlu jadi
+// editor file sama sekali.

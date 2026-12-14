@@ -2,7 +2,7 @@
 
 An employee attendance and work-hour tracking system built on **Google Apps Script** and **Google Sheets**. Handles clock-in/out recording, automatic overtime calculation, meal allowances, and monthly payroll summaries.
 
-Employees can log attendance directly via the Google Sheet menu or through a browser-based **Web App**. Rows are automatically locked 30 minutes after the recorded departure time to prevent unauthorized edits.
+Employees can log attendance directly via the Google Sheet menu or through a browser-based **Web App**. Rows are automatically locked 120 minutes after the recorded departure time to prevent unauthorized edits.
 
 ---
 
@@ -14,8 +14,8 @@ Employees can log attendance directly via the Google Sheet menu or through a bro
 - **Sunday & public holiday support** — DOUBLE, SWAP, and HALF DAY SUNDAY modes
 - **Meal allowances** — automatically determined based on overtime hours and day type
 - **Payroll recap** — per-staff summary using SUMIFS formulas linked directly to the source data sheet
-- **Auto-lock** — rows lock 30 minutes after departure via a time-based trigger
-- **Evening reminder** — notifies HR if any staff have not logged a departure time (default: 17:00)
+- **Auto-lock** — rows lock 120 minutes after departure, enforced immediately by the Web App and the sheet's edit trigger
+- **Missing clock-in email** — emails the division and HR each morning (08:30, except Sunday) listing staff who have not clocked in
 - **Per-row protection** — NOTE and SUNDAY/RED DAY columns are admin-only
 
 ---
@@ -27,10 +27,12 @@ absent-staff/
 ├── Config.js          # Global config (sheet names, column indices, default settings)
 ├── Utils.js           # Helpers: time parsing, date math, admin email detection
 ├── Triggers.js        # onEdit(), onOpen(), setupTrigger(), setupAwal()
-├── Setup.js           # Sheet creation, protections, dropdown validation, settings spreadsheet
+├── Setup.js           # Sheet creation, protections, dropdown validation
 ├── Append.js          # appendHariIni(), full-month generation, row grouping
 ├── Stamp.js           # Staff actions: navigate to row, record times, view personal recap
-├── Lock.js            # Evening reminder (cekBelumIsiPulang()), auto-lock rows
+├── Lock.js            # Row-lock rule, past-day row locking
+├── CekMasuk.js        # Morning email: staff who have not clocked in
+├── Diagnostik.js      # Trigger and protection diagnostics
 ├── Rekap.js           # Payroll recap: hitungRekap(), generateTemplateRekap(), buatSheetRentang()
 ├── WebApp.html        # Web App UI (mobile-first HTML + CSS + JS)
 ├── WebAppServer.js    # doGet(), getDataHariIni(), submitAbsensi()
@@ -45,8 +47,9 @@ absent-staff/
 22:00 → appendBesok()        → next-day row per staff → formulas L–O → per-email protection
 06:00 → appendHariIni()      → safety-net for today's rows (skips if already created)
 Staff → onEdit / Web App     → email validation  → write time   → formula auto-recalculates
-17:00 → cekBelumIsiPulang()  → scan today's rows → notify HR if departure missing
-Hourly → lockBarisWeb…()     → check 30-min threshold → lock row if passed
+08:30 → cekBelumIsiMasuk()   → scan today's rows → email division + HR if clock-in missing
+00:05 → geserProteksiHarian()→ move per-staff protection to the new day's rows
+2-hourly → rawatServer()     → move queued Web App audit entries to _AuditLog
 Admin  → generateTemplateRekap() → SUMIFS to source sheet → payroll summary
 ```
 
@@ -95,28 +98,20 @@ Access control is enforced in `onEdit()` — the active user's email is compared
 
 ## Configuration
 
-### Structural Config (`Config.js`)
-
-Changes here require a redeploy via `clasp`.
+All settings live in `Config.js`; changes require a redeploy via `clasp`. The external Settings spreadsheet is no longer read.
 
 | Constant | Description |
 |----------|-------------|
 | `NAMA_INSTANSI` | Institution / company name |
 | `SHEET_MASTER` | Name of the Master_Data sheet |
-| `DIVISI` | Array of division names, e.g. `['WEB', 'HR']` |
+| `DIVISI` | Division name; `deploy.sh` sets it per target |
 | `TIMEZONE` | Timezone, default `Asia/Makassar` |
 | `DAYS_HOUR` | Regular working hours per workday |
-
-### Operational Config (Settings Spreadsheet)
-
-Editable by admins at any time without redeploying — stored in a separate Settings spreadsheet.
-
-| Key | Description | Default |
-|-----|-------------|---------|
-| `ADMIN_EMAILS` | Comma-separated list of admin emails | — |
-| `JAM_REMINDER` | Evening reminder hour (0–23) | `17` |
-| `SELISIH_MENIT_LOCK` | Minutes after departure before the row locks | `30` |
-| `PLAN_JAM` | Shift options, comma-separated | `"08:00 - 17:00"` |
+| `ADMIN_EMAILS` | Admin emails. After changing it, deploy and run `perbaruiEditorAdmin()` in each spreadsheet |
+| `SELISIH_MENIT_LOCK` | Minutes after departure before the row locks (120) |
+| `BATAS_TELAT_MENIT` | Minutes after the planned start before a late reason is required (30) |
+| `JAM_CEK_MASUK`, `MENIT_CEK_MASUK` | Time of the missing clock-in email (08:30) |
+| `EMAIL_HR`, `EMAIL_DIVISI` | Recipients of that email |
 
 ---
 
@@ -147,12 +142,13 @@ Editable by admins at any time without redeploying — stored in a separate Sett
    This will:
    - Create the Master_Data sheet and the current month's sheet
    - Register all time-based triggers
-   - Create the external Settings spreadsheet
    - Apply admin-only column protections
 
 5. **Populate Master_Data** — add active staff (name, email, division).
 
-6. **Share the Web App URL** (optional) — Deploy → New deployment → Web App → Anyone with Google Account.
+6. **Share the spreadsheet** with each staff member as Editor, using the same email as in Master_Data. The Web App runs as the staff member, so it fails without this.
+
+7. **Share the Web App URL** (optional) — Deploy → New deployment → Web App → Anyone with Google Account.
 
 ### Deploying to Multiple Divisions
 
@@ -160,8 +156,7 @@ Edit the `TARGETS` array in `deploy.sh`:
 
 ```bash
 TARGETS=(
-  "Script_ID_for_WEB_division"
-  "Script_ID_for_HR_division"
+  "DIVISION NAME:scriptId:deploymentId"
 )
 ```
 
@@ -171,7 +166,7 @@ Then run:
 bash deploy.sh
 ```
 
-The script automatically swaps `.clasp.json` and pushes the codebase to each target.
+The script swaps `.clasp.json` and `DIVISI`, pushes the codebase to each target, and updates its live deployment. **It changes production immediately.** For testing, use `clasp push` instead: the committed `.clasp.json` points to the test project. See `TEST_PLAN.md`.
 
 ---
 
@@ -182,8 +177,10 @@ The script automatically swaps `.clasp.json` and pushes the codebase to each tar
 | Next-day append | Every day at 22:00 | `appendBesok()` |
 | Daily append (safety net) | Every day at 06:00 | `appendHariIni()` |
 | Monthly sheet | 1st of month at 05:00 | `buatSheetBulanBaru()` |
-| Evening reminder | Every day at 17:00 (configurable) | `cekBelumIsiPulang()` |
-| Auto-lock | Every hour | `lockBarisWebSudahPulang()` |
+| Missing clock-in email | Every day at 08:30 (skips Sunday) | `cekBelumIsiMasuk()` |
+| Protection shift | Every day at 00:05 | `geserProteksiHarian()` |
+| Audit queue | Every 2 hours | `rawatServer()` |
+| Edit guard | On edit | `onEditInstalled()` |
 
 ---
 

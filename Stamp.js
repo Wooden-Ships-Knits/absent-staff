@@ -4,7 +4,7 @@
 // Berisi:
 //   keBarisHariIni() — navigasi ke baris hari ini
 //   stampMasuk/Pulang/Istirahat*() — catat jam ke kolom yang sesuai
-//   doStamp()        — inti logika pencatatan jam
+//   doStamp_()       — inti logika pencatatan jam (privat)
 //   cekRekapSaya()   — tampilkan ringkasan kehadiran bulan ini
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -41,19 +41,19 @@ function keBarisHariIni() {
   }
 }
 
-// ── Shortcut stamp — masing-masing memanggil doStamp() ───────────────
-function stampMasuk()       { doStamp(COL_MASUK,  'Masuk',               'Hadir'); }
-function stampIst1Mulai()   { doStamp(COL_IST1_M, 'Istirahat 1 Mulai',   null); }
-function stampIst1Selesai() { doStamp(COL_IST1_S, 'Istirahat 1 Selesai', null); }
-function stampIst2Mulai()   { doStamp(COL_IST2_M, 'Istirahat 2 Mulai',   null); }
-function stampIst2Selesai() { doStamp(COL_IST2_S, 'Istirahat 2 Selesai', null); }
-function stampPulang()      { doStamp(COL_PULANG,  'Pulang',              null); }
+// ── Shortcut stamp — masing-masing memanggil doStamp_() ──────────────
+function stampMasuk()       { doStamp_(COL_MASUK,  'Masuk',               'Hadir'); }
+function stampIst1Mulai()   { doStamp_(COL_IST1_M, 'Istirahat 1 Mulai',   null); }
+function stampIst1Selesai() { doStamp_(COL_IST1_S, 'Istirahat 1 Selesai', null); }
+function stampIst2Mulai()   { doStamp_(COL_IST2_M, 'Istirahat 2 Mulai',   null); }
+function stampIst2Selesai() { doStamp_(COL_IST2_S, 'Istirahat 2 Selesai', null); }
+function stampPulang()      { doStamp_(COL_PULANG,  'Pulang',              null); }
 
-// ── doStamp — Inti pencatatan jam ─────────────────────────────────────
+// ── doStamp_ — Inti pencatatan jam (privat: nomor kolom dari pemanggil) ─
 // Tulis jam sekarang ke kolom `kolom` pada baris hari ini milik user.
 // Jika kolom sudah terisi, tanya konfirmasi sebelum menimpa.
 // `statusValue` — jika diisi, juga update kolom Status (misal "Hadir" saat masuk)
-function doStamp(kolom, labelAksi, statusValue) {
+function doStamp_(kolom, labelAksi, statusValue) {
   try {
     const ss        = SpreadsheetApp.getActiveSpreadsheet();
     const user      = getInfoUser();
@@ -68,6 +68,25 @@ function doStamp(kolom, labelAksi, statusValue) {
 
     const jam      = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'HH:mm');
     const existing = sheet.getRange(targetRow, kolom).getValue();
+
+    // Aturan telat yang sama dengan Web App dan onEditInstalled (lihat
+    // BATAS_TELAT_MENIT). Menu staf memang dinonaktifkan, tapi fungsi ini
+    // masih bisa dipanggil lewat google.script.run, dan tulisan dari script
+    // tidak memicu onEditInstalled.
+    if (kolom === COL_MASUK) {
+      const plan   = sheet.getRange(targetRow, COL_PLAN).getValue();
+      const alasan = String(sheet.getRange(targetRow, COL_TELAT).getValue() || '').trim();
+      if (_telatWajibAlasan_(plan, jam) && !alasan) {
+        throw new Error(_teksTelat_(plan, jam) + '. Isi alasan telat lewat Web App.');
+      }
+    }
+    if (kolom === COL_PULANG) {
+      const plan   = sheet.getRange(targetRow, COL_PLAN).getValue();
+      const alasan = String(sheet.getRange(targetRow, COL_PULANG_AWAL).getValue() || '').trim();
+      if (_pulangAwalWajibAlasan_(plan, jam) && !alasan) {
+        throw new Error(_teksPulangAwal_(plan, jam) + '. Isi alasan pulang awal lewat Web App.');
+      }
+    }
 
     if (existing !== '') {
       const ui   = SpreadsheetApp.getUi();

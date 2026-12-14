@@ -10,7 +10,7 @@
 //   doGet()           — serve halaman HTML form
 //   getDataHariIni()  — baca data baris hari ini milik user yang login
 //   submitAbsensi()   — simpan input form ke sheet
-//   _webIsLocked()    — cek apakah baris sudah dikunci (≥30 menit sejak pulang)
+//   _webIsLocked()    — cek baris terkunci (delegasi ke _barisSudahTerkunci)
 //   _webFmtTime()     — format nilai waktu dari sheet ke string "HH:mm"
 //   _webSetTime()     — tulis string "HH:mm" ke sel sheet
 // ═══════════════════════════════════════════════════════════════════════
@@ -35,7 +35,6 @@ function doGet() {
 // USER_ACCESSING: getEffectiveUser() selalu mengembalikan email user yang login
 // Return: objek { nama, divisi, email, tanggal, hari, rowIdx, locked, fields }
 function getDataHariIni() {
-  _loadSettings();
   const email = Session.getEffectiveUser().getEmail().trim().toLowerCase();
   // Prefix [AUTH_*] dibaca client untuk menampilkan tombol "Ganti Akun"
   // hanya saat error memang related ke akun. Lihat fatalError() di WebApp.html.
@@ -48,30 +47,32 @@ function getDataHariIni() {
   // if (!ss) throw new Error('Spreadsheet tidak ditemukan. Pastikan script terikat ke spreadsheet.');
   // const master = ss.getSheetByName(CONFIG.SHEET_MASTER);
   // if (!master) throw new Error('Sheet Master_Data tidak ditemukan.');
-  var _who = '?';
-  try { _who = (Session.getEffectiveUser().getEmail() || '(kosong)') + ' / ' + (Session.getActiveUser().getEmail() || '(kosong)'); } catch (e) { _who = 'err:' + e.message; }
-  var _id = '(belum)';
+  // Versi lama menyisipkan ID spreadsheet ke pesan error (sisa debugging).
+  // Detailnya tetap dicatat di log eksekusi untuk admin.
   var ss, master;
   try {
     ss = SpreadsheetApp.getActiveSpreadsheet();
-    _id = ss ? ss.getId() : 'NULL';
     master = ss.getSheetByName(CONFIG.SHEET_MASTER);
     master.getRange('A4').getValue();
   } catch (e) {
-    throw new Error('🔍 DIAG | sebagai: ' + _who + ' | sheetId: ' + _id + ' | err: ' + e.message);
+    Logger.log('getDataHariIni: gagal membuka Master_Data sebagai ' + email + ': ' + e.message);
+    throw new Error(
+      'Tidak bisa membuka data absensi dengan akun ' + email + '.\n' +
+      'Pastikan file absensi sudah di-share ke akun ini, atau hubungi HRD.'
+    );
   }
 
   // Cari user di Master_Data — divisi di-uppercase agar cocok dengan nama sheet
-  const masterRows = master.getRange('A4:D200').getValues();
+  const masterRows = master.getRange(MASTER_RANGE).getValues();
   let userInfo = null;
   for (const r of masterRows) {
     if (
-      String(r[2]).trim().toLowerCase() === email &&
-      String(r[3]).trim().toUpperCase() === 'TRUE'
+      String(r[MCOL_EMAIL]).trim().toLowerCase() === email &&
+      String(r[MCOL_AKTIF]).trim().toUpperCase() === 'TRUE'
     ) {
       userInfo = {
-        divisi: String(r[0]).trim().toUpperCase(),
-        nama  : String(r[1]).trim(),
+        divisi: String(r[MCOL_DIVISI]).trim().toUpperCase(),
+        nama  : String(r[MCOL_NAMA]).trim(),
         email
       };
       break;
@@ -104,7 +105,8 @@ function getDataHariIni() {
     rowIdx : rowIdx,
     sheetName        : sheet.getName(),
     isYesterdayShift : isYesterdayShift,
-    locked : _webIsLocked(pulangVal),
+    kemarinBelumPulang: target.kemarinBelumPulang || '',
+    locked : _webIsLocked(pulangVal, rowData[COL_MASUK - 1], rowData[COL_TANGGAL - 1]),
     fields : {
       status          : String(rowData[COL_STATUS       - 1] || ''),
       masuk           : _webFmtTime(rowData[COL_MASUK    - 1]),
@@ -118,7 +120,84 @@ function getDataHariIni() {
       catatanPulangAwal: String(rowData[COL_PULANG_AWAL  - 1] || ''),
     },
     plan        : String(rowData[COL_PLAN - 1] || ''),
+    batasTelatMenit: BATAS_TELAT_MENIT,
   };
+}
+
+// ── getRiwayatAbsensi — Riwayat absensi user (bulan berjalan) ─────────
+// Dipanggil client lewat google.script.run.getRiwayatAbsensi()
+// Scan sheet bulan ini milik divisi user, ambil baris yang sudah terisi
+// (status atau jam masuk ada) sampai hari ini, urutkan terbaru dulu.
+// Return: array of { tanggal, hari, status, masuk, pulang, jamEfektif, keterangan }
+function getRiwayatAbsensi() {
+  const email = Session.getEffectiveUser().getEmail().trim().toLowerCase();
+  if (!email) throw new Error('[AUTH_NO_EMAIL] Akun Google tidak terdeteksi.');
+
+  const ss     = SpreadsheetApp.getActiveSpreadsheet();
+  const master = ss.getSheetByName(CONFIG.SHEET_MASTER);
+  if (!master) throw new Error('Master_Data tidak ditemukan.');
+
+  const masterRows = master.getRange(MASTER_RANGE).getValues();
+  let userInfo = null;
+  for (const r of masterRows) {
+    if (
+      String(r[MCOL_EMAIL]).trim().toLowerCase() === email &&
+      String(r[MCOL_AKTIF]).trim().toUpperCase() === 'TRUE'
+    ) {
+      userInfo = { divisi: String(r[MCOL_DIVISI]).trim().toUpperCase(), nama: String(r[MCOL_NAMA]).trim(), email };
+      break;
+    }
+  }
+  if (!userInfo) throw new Error(
+    '[AUTH_NOT_REGISTERED] Email "' + email + '" tidak terdaftar di sistem.'
+  );
+
+  const today     = getToday();
+  const todayNorm = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+
+  const sheet = getSheetAktifDivisi(userInfo.divisi, today);
+  if (!sheet) throw new Error('Sheet bulan ini untuk divisi Anda tidak ditemukan.');
+
+  const hasil    = [];
+  const lastRow  = sheet.getLastRow();
+  if (lastRow >= 4) {
+    const data = sheet.getRange(4, 1, lastRow - 3, TOTAL_COL).getValues();
+    for (const row of data) {
+      // Milik user = email baris sama. Baris tanpa email (ditambah manual)
+      // masih dicocokkan lewat nama seperti versi lama. Pencocokan nama saja
+      // dulu mencampur riwayat dua staf yang namanya kembar.
+      const emailBaris = String(row[COL_EMAIL - 1]).trim().toLowerCase();
+      const milikUser  = emailBaris
+        ? emailBaris === userInfo.email
+        : String(row[COL_NAMA - 1]).trim() === userInfo.nama;
+      if (!milikUser) continue;
+
+      const tglRaw = row[COL_TANGGAL - 1];
+      if (!(tglRaw instanceof Date)) continue;
+      const tglNorm = new Date(tglRaw.getFullYear(), tglRaw.getMonth(), tglRaw.getDate());
+      if (tglNorm.getTime() > todayNorm.getTime()) continue; // lewati baris masa depan
+
+      const status = String(row[COL_STATUS - 1] || '').trim();
+      const masuk  = _webFmtTime(row[COL_MASUK - 1]);
+      if (!status && !masuk) continue; // baris belum diisi sama sekali
+
+      hasil.push({
+        sortKey: tglRaw.getTime(),
+        entry: {
+          tanggal   : Utilities.formatDate(tglRaw, CONFIG.TIMEZONE, 'dd/MM/yyyy'),
+          hari      : String(row[COL_HARI - 1] || ''),
+          status    : status,
+          masuk     : masuk,
+          pulang    : _webFmtTime(row[COL_PULANG - 1]),
+          jamEfektif: decimalToHHMM(parseTimeFraction(row[COL_EFEKTIF - 1])),
+          keterangan: String(row[COL_KETERANGAN - 1] || '').trim(),
+        },
+      });
+    }
+  }
+
+  hasil.sort((a, b) => b.sortKey - a.sortKey);
+  return hasil.map(h => h.entry);
 }
 
 // ── _findRowForUser — Tentukan baris yang harus dipakai user ──────────
@@ -133,7 +212,7 @@ function _findRowForUser(userInfo) {
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1, 12, 0, 0);
 
   const todaySheet = getSheetAktifDivisi(userInfo.divisi);
-  const todayHit   = todaySheet ? _findRowByDateAndName(todaySheet, today, userInfo.nama) : null;
+  const todayHit   = todaySheet ? _findRowByDateAndName(todaySheet, today, userInfo.nama, userInfo.email) : null;
 
   // Kasus 1: baris hari ini sudah ada DAN masuk sudah diisi → pakai hari ini.
   const hasMasukToday = todayHit && _isFilled(todayHit.rowData[COL_MASUK - 1]);
@@ -143,15 +222,25 @@ function _findRowForUser(userInfo) {
   }
 
   // Kasus 2: cek baris kemarin — shift lintas malam.
+  // Hanya kalau jam masuk kemarin belum lewat BATAS_JAM_SHIFT jam. Versi lama
+  // selalu mengarahkan ke baris kemarin selama jam pulangnya kosong, termasuk
+  // staf shift pagi yang LUPA clock-out: besok paginya ia dipaksa mengisi jam
+  // pulang kemarin dengan jam pagi itu, dan rumus L membacanya sebagai shift
+  // lintas malam ~24 jam (+ OT besar). Sekarang staf seperti itu diarahkan ke
+  // baris hari ini, dan baris kemarin dikoreksi admin.
+  let kemarinBelumPulang = '';
   const yesterdaySheet = getSheetAktifDivisi(userInfo.divisi, yesterday);
   if (yesterdaySheet) {
-    const yHit = _findRowByDateAndName(yesterdaySheet, yesterday, userInfo.nama);
+    const yHit = _findRowByDateAndName(yesterdaySheet, yesterday, userInfo.nama, userInfo.email);
     if (yHit) {
       const hasMasukYday  = _isFilled(yHit.rowData[COL_MASUK  - 1]);
       const hasPulangYday = _isFilled(yHit.rowData[COL_PULANG - 1]);
       if (hasMasukYday && !hasPulangYday) {
-        return { sheet: yesterdaySheet, rowIdx: yHit.rowIdx, rowData: yHit.rowData,
-                 refDate: yesterday, isYesterdayShift: true };
+        if (_jamSejakMasuk_(yHit.rowData) <= BATAS_JAM_SHIFT) {
+          return { sheet: yesterdaySheet, rowIdx: yHit.rowIdx, rowData: yHit.rowData,
+                   refDate: yesterday, isYesterdayShift: true };
+        }
+        kemarinBelumPulang = Utilities.formatDate(yesterday, CONFIG.TIMEZONE, 'dd/MM/yyyy');
       }
     }
   }
@@ -159,28 +248,59 @@ function _findRowForUser(userInfo) {
   // Kasus 3: pakai baris hari ini apa adanya (bisa kosong-kosongan).
   if (todayHit) {
     return { sheet: todaySheet, rowIdx: todayHit.rowIdx, rowData: todayHit.rowData,
-             refDate: today, isYesterdayShift: false };
+             refDate: today, isYesterdayShift: false, kemarinBelumPulang };
   }
 
   return null;
 }
 
-// ── _findRowByDateAndName — Cari baris dengan tanggal & nama tertentu ──
-function _findRowByDateAndName(sheet, refDate, nama) {
+// ── _findRowByDateAndName — Cari baris dengan tanggal milik user ──────
+// Dicocokkan lewat EMAIL (kolom D) dulu, karena submitAbsensi juga menilai
+// kepemilikan dari email. Versi lama hanya mencocokkan NAMA, sehingga:
+//   - dua staf bernama sama → keduanya diarahkan ke baris yang pertama;
+//   - nama diubah HR di tengah bulan → "baris belum tersedia".
+// Kalau tidak ada baris dengan email itu (misalnya email staf baru diganti dan
+// baris lama masih berisi email lama), jatuh kembali ke pencocokan nama seperti
+// dulu, supaya pesan errornya tetap "baris bukan milik Anda" yang lebih jelas.
+function _findRowByDateAndName(sheet, refDate, nama, email) {
   const lastRow = sheet.getLastRow();
   if (lastRow < 4) return null;
   const data = sheet.getRange(4, 1, lastRow - 3, TOTAL_COL).getValues();
+  const em   = String(email || '').trim().toLowerCase();
+  let hitNama = null;
   for (let i = 0; i < data.length; i++) {
-    if (isSameDate(data[i][0], refDate) &&
-        String(data[i][COL_NAMA - 1]).trim() === nama) {
+    if (!isSameDate(data[i][COL_TANGGAL - 1], refDate)) continue;
+    if (em && String(data[i][COL_EMAIL - 1]).trim().toLowerCase() === em) {
       return { rowIdx: i + 4, rowData: data[i] };
     }
+    if (!hitNama && String(data[i][COL_NAMA - 1]).trim() === nama) {
+      hitNama = { rowIdx: i + 4, rowData: data[i] };
+    }
   }
-  return null;
+  return hitNama;
 }
 
 function _isFilled(v) {
   return v !== '' && v !== null && v !== undefined;
+}
+
+// Jam yang sudah lewat sejak jam masuk di baris tersebut (tanggal baris +
+// jam masuk). Dipakai memutuskan apakah baris kemarin masih "shift berjalan".
+function _jamSejakMasuk_(rowData) {
+  const tgl = rowData[COL_TANGGAL - 1];
+  if (!(tgl instanceof Date)) return 0;   // tidak bisa dihitung → perilaku lama
+  const mulai = new Date(tgl.getFullYear(), tgl.getMonth(), tgl.getDate()).getTime() +
+                parseTimeFraction(rowData[COL_MASUK - 1]) * 3600000;
+  return (Date.now() - mulai) / 3600000;
+}
+
+// Durasi masuk→pulang dalam jam, dengan aturan yang SAMA dengan rumus kolom L:
+// pulang lebih kecil dari masuk berarti pulang keesokan harinya. Hanya untuk
+// validasi input — tidak dipakai menghitung jam kerja.
+function _durasiShiftJam_(masukVal, pulangVal) {
+  const m = parseTimeFraction(masukVal);
+  const p = parseTimeFraction(pulangVal);
+  return p >= m ? p - m : p + 24 - m;
 }
 
 // ── _resolveTargetSheet — Pilih sheet target untuk submit ────────────
@@ -211,7 +331,6 @@ function _resolveTargetSheet(divisi, requestedName) {
 //
 // Verifikasi ulang email di server — tidak percaya data dari client.
 function submitAbsensi(payload) {
-  _loadSettings();
   const email = Session.getEffectiveUser().getEmail().trim().toLowerCase();
   if (!email) throw new Error('Akun Google tidak terdeteksi.');
 
@@ -224,28 +343,34 @@ function submitAbsensi(payload) {
   }
 
   try {
-    return _doSubmitAbsensi(email, payload);
+    return _doSubmitAbsensi_(email, payload);
   } finally {
     lock.releaseLock();
   }
 }
 
-function _doSubmitAbsensi(email, payload) {
+// ── _doSubmitAbsensi_ — Inti submit, HANYA dipanggil submitAbsensi() ──
+// Nama WAJIB diakhiri garis bawah. Apps Script mengizinkan client memanggil
+// fungsi global apa pun lewat google.script.run KECUALI yang namanya diakhiri
+// "_". Versi lama bernama "_doSubmitAbsensi" (garis bawah di depan tidak
+// berarti privat), sehingga staf bisa memanggilnya langsung dari devtools
+// dengan email orang lain sebagai parameter dan menulis atas nama orang itu.
+function _doSubmitAbsensi_(email, payload) {
   const ss     = SpreadsheetApp.getActiveSpreadsheet();
   const master = ss.getSheetByName(CONFIG.SHEET_MASTER);
   if (!master) throw new Error('Master_Data tidak ditemukan.');
 
   // Verifikasi user dari Master_Data (bukan dari payload client)
-  const masterRows = master.getRange('A4:D200').getValues();
+  const masterRows = master.getRange(MASTER_RANGE).getValues();
   let userInfo = null;
   for (const r of masterRows) {
     if (
-      String(r[2]).trim().toLowerCase() === email &&
-      String(r[3]).trim().toUpperCase() === 'TRUE'
+      String(r[MCOL_EMAIL]).trim().toLowerCase() === email &&
+      String(r[MCOL_AKTIF]).trim().toUpperCase() === 'TRUE'
     ) {
       userInfo = {
-        divisi: String(r[0]).trim().toUpperCase(),
-        nama  : String(r[1]).trim()
+        divisi: String(r[MCOL_DIVISI]).trim().toUpperCase(),
+        nama  : String(r[MCOL_NAMA]).trim()
       };
       break;
     }
@@ -265,10 +390,29 @@ function _doSubmitAbsensi(email, payload) {
   const rowEmail = String(sheet.getRange(row, COL_EMAIL).getValue()).trim().toLowerCase();
   if (rowEmail !== email) throw new Error('Akses ditolak — baris bukan milik Anda.');
 
-  // Cek lock dari sheet langsung (bukan dari client) agar tidak bisa di-bypass
-  const currentPulang = sheet.getRange(row, COL_PULANG).getValue();
-  if (_webIsLocked(currentPulang)) {
-    throw new Error('Baris sudah terkunci (30 menit setelah jam pulang).');
+  // Cek lock dari sheet langsung (bukan dari client) agar tidak bisa di-bypass.
+  // Baca satu baris penuh supaya jam masuk & tanggal baris ikut dinilai —
+  // keduanya dibutuhkan untuk menentukan tanggal kalender event pulang pada
+  // shift malam (pulang < masuk berarti clock-out di hari berikutnya).
+  const barisSekarang = sheet.getRange(row, 1, 1, TOTAL_COL).getValues()[0];
+
+  // Hanya baris HARI INI atau KEMARIN (shift lintas malam) yang boleh ditulis
+  // lewat Web App. Tanpa ini, payload yang dirakit manual bisa menulis ke baris
+  // milik sendiri di tanggal mana pun pada sheet bulan ini/kemarin — misalnya
+  // mengisi jam pulang yang lupa diisi seminggu lalu. Koreksi baris lama
+  // tetap lewat admin.
+  const tglBaris = barisSekarang[COL_TANGGAL - 1];
+  const hariIni  = getToday();
+  if (!isSameDate(tglBaris, hariIni) && !isSameDate(tglBaris, _tanggalKemarin(hariIni))) {
+    throw new Error('Hanya baris hari ini atau kemarin yang bisa diisi lewat Web App. ' +
+                    'Muat ulang halaman, atau hubungi admin untuk koreksi tanggal lain.');
+  }
+
+  const currentPulang = barisSekarang[COL_PULANG - 1];
+  if (_webIsLocked(currentPulang, barisSekarang[COL_MASUK - 1],
+                   barisSekarang[COL_TANGGAL - 1])) {
+    throw new Error('Baris sudah terkunci (' + CONFIG.SELISIH_MENIT_LOCK +
+                    ' menit setelah jam pulang).');
   }
 
   if (payload.type === 'tidakHadir') {
@@ -282,14 +426,14 @@ function _doSubmitAbsensi(email, payload) {
     const oldTimes = TIME_COLS.map(c => sheet.getRange(row, c).getValue());
     TIME_COLS.forEach((c, idx) => {
       sheet.getRange(row, c).clearContent();
-      _logAuditJam({
+      _logAuditJam_({
         email: email, sumber: 'webapp', targetSheet: sheet.getName(), row: row,
         kolomLabel: _kolomJamLabel(c), nilaiLama: oldTimes[idx], nilaiBaru: '',
       });
     });
-    // Keterangan — string bebas, boleh kosong
+    // Keterangan — string bebas, boleh kosong (cap 500 karakter, anti-rumus)
     const keterangan = typeof payload.keterangan === 'string'
-      ? payload.keterangan.trim().substring(0, 500) // cap 500 karakter
+      ? _teksAman(payload.keterangan, 500)
       : '';
     sheet.getRange(row, COL_KETERANGAN).setValue(keterangan);
 
@@ -307,12 +451,66 @@ function _doSubmitAbsensi(email, payload) {
     if (!col) throw new Error('Aksi tidak valid: ' + payload.action);
     if (!payload.time) throw new Error('Jam tidak boleh kosong.');
 
+    // Validasi format di SERVER — client memang sudah memvalidasi, tapi
+    // payload bisa dirakit manual. Tanpa ini teks apa pun (termasuk "=..."
+    // yang akan jadi rumus) tertulis ke kolom jam dan merusak rumus L–O.
+    const jam = String(payload.time).trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(jam)) {
+      throw new Error('Format jam tidak valid. Gunakan HH:MM, contoh: 07:30');
+    }
+
+    // Tolak kombinasi masuk→pulang yang melebihi BATAS_JAM_SHIFT. Rumus L
+    // membaca pulang < masuk sebagai shift lintas malam, jadi salah ketik
+    // (atau jam pagi untuk shift kemarin yang lupa ditutup) menjadi ~24 jam
+    // kerja. Rumusnya tidak diubah; input yang jelas keliru dicegah di sini.
+    if (col === COL_MASUK || col === COL_PULANG) {
+      const masukBaru  = col === COL_MASUK  ? jam : barisSekarang[COL_MASUK  - 1];
+      const pulangBaru = col === COL_PULANG ? jam : barisSekarang[COL_PULANG - 1];
+      if (_isFilled(masukBaru) && _isFilled(pulangBaru)) {
+        const durasi = _durasiShiftJam_(masukBaru, pulangBaru);
+        if (durasi > BATAS_JAM_SHIFT) {
+          throw new Error(
+            'Durasi kerja menjadi ' + decimalToHHMM(durasi) + ' jam (masuk ' +
+            _webFmtTime(masukBaru) + ', pulang ' + _webFmtTime(pulangBaru) + '), ' +
+            'melebihi batas ' + BATAS_JAM_SHIFT + ' jam.\n' +
+            'Periksa kembali jamnya. Kalau Anda lupa clock-out kemarin, hubungi admin untuk koreksi.'
+          );
+        }
+      }
+    }
+
+    // Telat lebih dari BATAS_TELAT_MENIT dari jam mulai plan → alasan wajib.
+    // Dulu hanya browser yang mewajibkan, jadi payload tanpa keterangan
+    // (DevTools) lolos. Alasan yang sudah ada di kolom U ikut dihitung,
+    // misalnya saat clock-in ulang setelah jam masuk dihapus.
+    if (col === COL_MASUK) {
+      const planBaris = barisSekarang[COL_PLAN - 1];
+      const adaAlasan =
+        (typeof payload.keterangan === 'string' && payload.keterangan.trim() !== '') ||
+        String(barisSekarang[COL_TELAT - 1] || '').trim() !== '';
+      if (_telatWajibAlasan_(planBaris, jam) && !adaAlasan) {
+        throw new Error(_teksTelat_(planBaris, jam) + '.\nAlasan telat wajib diisi.');
+      }
+    }
+
+    // Pulang lebih awal dari jam selesai plan → alasan pulang awal wajib.
+    // Sama seperti telat: dulu hanya browser yang mewajibkan.
+    if (col === COL_PULANG) {
+      const planBaris = barisSekarang[COL_PLAN - 1];
+      const adaAlasan =
+        (typeof payload.keterangan === 'string' && payload.keterangan.trim() !== '') ||
+        String(barisSekarang[COL_PULANG_AWAL - 1] || '').trim() !== '';
+      if (_pulangAwalWajibAlasan_(planBaris, jam) && !adaAlasan) {
+        throw new Error(_teksPulangAwal_(planBaris, jam) + '.\nAlasan pulang awal wajib diisi.');
+      }
+    }
+
     // Baca nilai lama SEBELUM overwrite untuk audit log
     const oldVal = sheet.getRange(row, col).getValue();
-    _webSetTime(sheet, row, col, payload.time);
-    _logAuditJam({
+    _webSetTime(sheet, row, col, jam);
+    _logAuditJam_({
       email: email, sumber: 'webapp', targetSheet: sheet.getName(), row: row,
-      kolomLabel: _kolomJamLabel(col), nilaiLama: oldVal, nilaiBaru: payload.time,
+      kolomLabel: _kolomJamLabel(col), nilaiLama: oldVal, nilaiBaru: jam,
     });
 
     // Stamp masuk → otomatis set Status = Hadir
@@ -323,11 +521,11 @@ function _doSubmitAbsensi(email, payload) {
     // Simpan catatan telat ke COL_TELAT, catatan pulang awal ke COL_PULANG_AWAL
     if (payload.action === 'masuk' &&
         typeof payload.keterangan === 'string' && payload.keterangan.trim()) {
-      sheet.getRange(row, COL_TELAT).setValue(payload.keterangan.trim().substring(0, 500));
+      sheet.getRange(row, COL_TELAT).setValue(_teksAman(payload.keterangan, 500));
     }
     if (payload.action === 'pulang' &&
         typeof payload.keterangan === 'string' && payload.keterangan.trim()) {
-      sheet.getRange(row, COL_PULANG_AWAL).setValue(payload.keterangan.trim().substring(0, 500));
+      sheet.getRange(row, COL_PULANG_AWAL).setValue(_teksAman(payload.keterangan, 500));
     }
 
     // Stamp masuk/pulang → simpan status UPS & PC (replace, bukan append)
@@ -350,7 +548,19 @@ function _doSubmitAbsensi(email, payload) {
     if (!/^([01]\d|2[0-3]):[0-5]\d - ([01]\d|2[0-3]):[0-5]\d$/.test(plan)) {
       throw new Error('Format plan tidak valid. Gunakan HH:MM - HH:MM.');
     }
+    // Plan terkunci setelah clock-in. Dulu staf bisa clock-in 08:32 dengan
+    // plan 08:02 (tidak telat), lalu mengganti plan ke 08:00: catatan akhirnya
+    // telat 32 menit tanpa alasan. Koreksi plan setelah clock-in lewat admin.
+    if (_isFilled(barisSekarang[COL_MASUK - 1])) {
+      throw new Error('Plan tidak bisa diubah setelah jam masuk tercatat.\n' +
+                      'Kalau plan perlu dikoreksi, hubungi admin.');
+    }
+    const planLama = barisSekarang[COL_PLAN - 1];
     sheet.getRange(row, COL_PLAN).setValue(plan);
+    _logAuditJam_({
+      email: email, sumber: 'webapp', targetSheet: sheet.getName(), row: row,
+      kolomLabel: _kolomJamLabel(COL_PLAN), nilaiLama: planLama, nilaiBaru: plan,
+    });
 
   } else if (payload.type === 'deleteJam') {
     // ── Hapus satu kolom jam (untuk koreksi salah input) ──
@@ -385,7 +595,7 @@ function _doSubmitAbsensi(email, payload) {
       sheet.getRange(row, COL_DEVICE).setValue(_renderDeviceStatus(slots));
     }
 
-    _logAuditJam({
+    _logAuditJam_({
       email: email, sumber: 'webapp', targetSheet: sheet.getName(), row: row,
       kolomLabel: _kolomJamLabel(col), nilaiLama: oldVal, nilaiBaru: '',
     });
@@ -402,35 +612,22 @@ function _doSubmitAbsensi(email, payload) {
 }
 
 // ── _webIsLocked — Cek apakah baris sudah dikunci ────────────────────
-// Baris dianggap terkunci jika jam pulang sudah diisi ≥30 menit yang lalu.
-// Mendukung tiga format nilai pulang dari Sheets: Date, string "HH:mm", angka fraksi.
-function _webIsLocked(pulangVal) {
+// Kini delegasi ke _barisSudahTerkunci() di Lock.js — SATU sumber kebenaran
+// yang dipakai bersama onEditInstalled (edit langsung di sheet) supaya Web App
+// dan sheet tidak pernah berbeda aturan.
+//
+// Dua perbaikan dibanding versi lama yang berdiri sendiri di sini:
+//   1. Ambangnya sekarang CONFIG.SELISIH_MENIT_LOCK (Config.js), bukan
+//      angka 30 yang ditulis mati.
+//   2. Tanggal baris ikut dihitung. Versi lama selalu menganggap jam pulang
+//      terjadi HARI INI, lalu kalau hasilnya di masa depan dimundurkan sehari.
+//      Untuk shift malam yang barisnya milik kemarin, itu bisa salah kunci.
+//
+// masukVal & tglBaris opsional — kalau tidak diberikan, perilakunya kembali
+// menganggap jam pulang terjadi hari ini.
+function _webIsLocked(pulangVal, masukVal, tglBaris) {
   if (!pulangVal && pulangVal !== 0) return false;
-  const now = new Date();
-  let jamPulang;
-  if (pulangVal instanceof Date) {
-    jamPulang = new Date(
-      now.getFullYear(), now.getMonth(), now.getDate(),
-      pulangVal.getHours(), pulangVal.getMinutes(), 0
-    );
-  } else if (typeof pulangVal === 'string' && pulangVal.includes(':')) {
-    const [h, m] = pulangVal.split(':');
-    jamPulang = new Date(
-      now.getFullYear(), now.getMonth(), now.getDate(),
-      parseInt(h), parseInt(m), 0
-    );
-  } else if (typeof pulangVal === 'number' && pulangVal > 0) {
-    // Nilai fraksi hari dari Sheets (contoh: 0.333 = 08:00)
-    const totalMenit = Math.round(pulangVal * 1440);
-    jamPulang = new Date(
-      now.getFullYear(), now.getMonth(), now.getDate(),
-      Math.floor(totalMenit / 60), totalMenit % 60, 0
-    );
-  } else {
-    return false;
-  }
-  if (jamPulang > now) jamPulang.setDate(jamPulang.getDate() - 1);
-  return (now - jamPulang) / 60000 >= 30;
+  return _barisSudahTerkunci(pulangVal, masukVal, tglBaris, new Date());
 }
 
 // ── _webFmtTime — Format nilai waktu dari Sheets ke "HH:mm" ──────────

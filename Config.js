@@ -1,21 +1,15 @@
 // ═══════════════════════════════════════════════════════════════════════
 // CONFIG.JS — Konfigurasi global dan mapping kolom sheet
 //
-// STRUKTURAL (ubah hanya lewat kode + deploy):
-//   SHEET_MASTER, DIVISI, NAMA_INSTANSI, TIMEZONE, DAYS_HOUR, semua COL_*
-//
-// OPERASIONAL (bisa diubah langsung dari sheet _Settings tanpa deploy):
-//   ADMIN_EMAILS, JAM_REMINDER, SELISIH_MENIT_LOCK, PLAN_JAM
+// Semua nilai di file ini hanya bisa diubah lewat kode + deploy. File
+// Settings terpisah (Google Sheets) tidak dibaca lagi sejak 14 Des 2026:
+// isinya bisa diubah siapa saja yang punya link, termasuk ADMIN_EMAILS.
 // ═══════════════════════════════════════════════════════════════════════
 
 var CONFIG = {
-  // ── Struktural — jangan ubah tanpa deploy ulang ───────────────────
   SHEET_MASTER : 'Master_Data',
   DIVISI        : ['STAFF - TESTING'],
 
-  // ID Google Spreadsheet khusus Settings (satu file untuk semua divisi).
-  // Isi setelah Owner menjalankan 🔑 Owner → Inisialisasi Settings.
-  SETTINGS_SPREADSHEET_ID : '1AuKqCKN-K_T4j1ALmn_cg6LOZsa4vrQNrogBMAAqtu4',
   NAMA_INSTANSI   : 'PT InFashion',
   TIMEZONE        : 'Asia/Makassar', // WITA (UTC+8)
 
@@ -24,75 +18,36 @@ var CONFIG = {
     SATURDAY     : 5    // Jam kerja normal hari sabtu
   },
 
-  // ── Operasional — nilai default (akan di-override dari sheet _Settings) ──
+  // Setelah mengubah daftar ini dan deploy, jalankan perbaruiEditorAdmin dari
+  // editor Apps Script di tiap spreadsheet supaya admin baru masuk ke proteksi.
   ADMIN_EMAILS : [
-    'webadmin@wooden-ships.com',
-    'hrd@pt-infashion.com',
-    'web@pt-infashion.com',
-    'wsabsent@gmail.com'
+    'wsabsent@gmail.com',
+    'hrd@pt-infashion.com'
   ],
 
-  JAM_REMINDER       : 17,
-  SELISIH_MENIT_LOCK : 30,
+  // Menit setelah jam pulang sampai baris terkunci untuk staf.
+  SELISIH_MENIT_LOCK : 120,
 
-  PLAN_JAM : [
-    '08:00 - 17:00',
-    '09:00 - 18:00',
-    '07:00 - 16:00',
-    '10:00 - 19:00',
-    '08:00 - 13:00',
-    '13:00 - 17:00',
-  ]
+  // ── Notifikasi "belum isi masuk" ──────────────────────────────────
+  // Tujuan email summary staff yang belum absen masuk.
+  // EMAIL_HR  : penerima utama. Untuk divisi yang punya email khusus → di-Cc;
+  //             untuk divisi yang TIDAK terdaftar di EMAIL_DIVISI → jadi To.
+  // EMAIL_DIVISI : map nama divisi → daftar email (To). Divisi yang tidak ada
+  //             di sini tetap dikirim, tapi hanya ke EMAIL_HR.
+  // PENTING: key harus PERSIS sama dengan nama di CONFIG.DIVISI (lihat deploy.sh).
+  EMAIL_HR     : ['hrd@pt-infashion.com'],
+  EMAIL_DIVISI : {
+    'IF - STAFF - PPIC': ['ppic@pt-infashion.com'],
+    'IF - STAFF - WEB' : ['web@pt-infashion.com'],
+    'IF - STAFF - R&D' : ['dev@pt-infashion.com']
+  },
+
+  // Jam (0–23) & menit (0–59) menjalankan checker belum-isi-masuk.
+  // Menit memakai .nearMinute() — Google tetap menjalankan dalam jendela
+  // ±15 menit, jadi tidak presisi ke detik.
+  JAM_CEK_MASUK   : 8,
+  MENIT_CEK_MASUK : 30
 };
-
-// ── _loadSettings — Baca nilai operasional dari spreadsheet Settings ──
-// Membuka spreadsheet terpisah via SETTINGS_SPREADSHEET_ID.
-// Jika ID kosong atau gagal dibaca, CONFIG tetap pakai nilai default.
-// Dipanggil di awal setiap entry point (trigger, menu, web app).
-function _loadSettings() {
-  try {
-    if (!CONFIG.SETTINGS_SPREADSHEET_ID) return;
-    const ss    = SpreadsheetApp.openById(CONFIG.SETTINGS_SPREADSHEET_ID);
-    const sheet = ss.getSheetByName('Settings');
-    if (!sheet) return;
-
-    const lastRow = sheet.getLastRow();
-    if (lastRow < 2) return;
-
-    const data = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
-    for (const [key, value] of data) {
-      const k = String(key).trim();
-      const v = String(value).trim();
-      if (!k || !v) continue;
-
-      switch (k) {
-        case 'ADMIN_EMAILS': {
-          const list = v.split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
-          if (list.length > 0) CONFIG.ADMIN_EMAILS = list;
-          break;
-        }
-        case 'JAM_REMINDER': {
-          const jam = parseInt(v);
-          if (!isNaN(jam) && jam >= 0 && jam <= 23) CONFIG.JAM_REMINDER = jam;
-          break;
-        }
-        case 'SELISIH_MENIT_LOCK': {
-          const menit = parseInt(v);
-          if (!isNaN(menit) && menit > 0) CONFIG.SELISIH_MENIT_LOCK = menit;
-          break;
-        }
-        case 'PLAN_JAM': {
-          const plans = v.split(',').map(s => s.trim()).filter(Boolean);
-          if (plans.length > 0) CONFIG.PLAN_JAM = plans;
-          break;
-        }
-      }
-    }
-    Logger.log('✓ Settings dimuat dari spreadsheet eksternal');
-  } catch(e) {
-    Logger.log('⚠ _loadSettings gagal, pakai default Config.js: ' + e.message);
-  }
-}
 
 // ── Mapping kolom sheet (1-indexed) ───────────────────────────────────
 // A=1  Tanggal           → terkunci (diisi otomatis)
@@ -113,10 +68,16 @@ function _loadSettings() {
 // P=16 NOTE              → editable admin only (dropdown)
 // Q=17 SUNDAY/RED DAY    → editable admin only (dropdown)
 // R=18 KETERANGAN        → editable staf (teks bebas, diisi saat tidak hadir)
-// S=19 PLAN              → editable admin only (dropdown, dari CONFIG.PLAN_JAM)
+// S=19 PLAN              → diisi staf "HH:MM - HH:MM"; terkunci setelah jam masuk terisi
 // T=20 DEVICE STATUS        → editable staf (UPC/PC ON saat masuk, OFF saat pulang)
 // U=21 CATATAN TELAT        → editable staf (alasan telat masuk)
 // V=22 CATATAN PULANG AWAL  → editable staf (alasan pulang lebih awal)
+//
+// MENGUBAH POSISI / MENAMBAH KOLOM: ubah COL_* + TOTAL_COL di bawah, lalu
+// HEADER_ABSENSI & LEBAR_KOLOM_ABSENSI. Rumus, validasi, warna, proteksi,
+// template rekap, dan Tarik Data mengambil huruf/lebar kolom dari konstanta
+// ini. Sheet bulan yang sudah ada TIDAK ikut dimigrasi — datanya tetap di
+// posisi lama.
 
 const TOTAL_COL       = 22; // Jumlah kolom total (A sampai V)
 
@@ -138,7 +99,7 @@ const COL_OT2         = 15; // O — formula, terkunci
 const COL_NOTE        = 16; // P — admin only
 const COL_SUNDAY      = 17; // Q — admin only
 const COL_KETERANGAN  = 18; // R — editable staf (keterangan tidak hadir)
-const COL_PLAN        = 19; // S — editable admin only (plan jam kerja)
+const COL_PLAN        = 19; // S — plan jam kerja "HH:MM - HH:MM", diisi staf; terkunci setelah jam masuk terisi
 const COL_DEVICE       = 20; // T — editable staf (UPC/PC status masuk/pulang)
 const COL_TELAT        = 21; // U — editable staf (alasan telat masuk)
 const COL_PULANG_AWAL  = 22; // V — editable staf (alasan pulang lebih awal)
@@ -148,3 +109,90 @@ const COL_PULANG_AWAL  = 22; // V — editable staf (alasan pulang lebih awal)
 // Kolom P–Q (NOTE, SUNDAY) dikecualikan lewat guard di onEdit
 const COL_EDIT_START = COL_STATUS;      // E = 5
 const COL_EDIT_END   = COL_PULANG_AWAL; // V = 22
+
+// ── _lebarKolom — Jumlah kolom dari `dari` s/d `sampai` (inklusif) ─────
+// Dipakai di mana pun kode butuh lebar blok kolom (warna, proteksi, format),
+// supaya lebar ikut berubah otomatis kalau posisi COL_* di atas digeser.
+// Contoh: _lebarKolom(COL_STATUS, COL_PULANG) = 7 (E:K).
+function _lebarKolom(dari, sampai) {
+  return sampai - dari + 1;
+}
+
+// ── Struktur sheet absensi — header baris 3 & lebar kolom ─────────────
+// SATU sumber untuk:
+//   - _tulisStrukturSheetAbsensi() (Setup.js) — dipakai buatSheetBulanBaru,
+//     appendBesok lintas bulan, dan generateFullMonth
+//   - _isSheetAbsensi() (Append.js) — mengenali sheet absensi lewat teks
+//     header kolom Tanggal & Nama
+// Elemen ke-i = kolom ke-(i+1). Urutan HARUS sama persis dengan COL_* di atas.
+// Format: [teks header, warna latar, warna teks].
+const HEADER_ABSENSI = [
+  ['Tanggal',                           '#1D9E75', '#FFFFFF'], // A
+  ['Hari',                              '#1D9E75', '#FFFFFF'], // B
+  ['Nama',                              '#1D9E75', '#FFFFFF'], // C
+  ['Email',                             '#1D9E75', '#FFFFFF'], // D
+  ['Status ▾',                          '#E1F5EE', '#085041'], // E
+  ['Masuk',                             '#E1F5EE', '#085041'], // F
+  ['Ist. Pertama\nMulai',               '#E1F5EE', '#085041'], // G
+  ['Ist. Pertama\nSelesai',             '#E1F5EE', '#085041'], // H
+  ['Ist. Kedua\nMulai',                 '#E1F5EE', '#085041'], // I
+  ['Ist. Kedua\nSelesai',               '#E1F5EE', '#085041'], // J
+  ['Pulang',                            '#E1F5EE', '#085041'], // K
+  ['Jam Efektif 🔒',                    '#1D9E75', '#FFFFFF'], // L
+  ['Regular Hours',                     '#E1F5EE', '#085041'], // M
+  ['OT 1',                              '#E1F5EE', '#085041'], // N
+  ['OT 2',                              '#E1F5EE', '#085041'], // O
+  ['NOTE',                              '#E1F5EE', '#085041'], // P
+  ['SUNDAY/RED DAY\nFILL: DOUBLE/SWAP', '#E1F5EE', '#085041'], // Q
+  ['KETERANGAN\nTIDAK HADIR',           '#E1F5EE', '#085041'], // R
+  ['PLAN',                              '#1D9E75', '#FFFFFF'], // S
+  ['UPC / PC\nSTATUS',                  '#E1F5EE', '#085041'], // T
+  ['CATATAN\nTELAT',                    '#FFF3E0', '#E65100'], // U
+  ['CATATAN\nPULANG AWAL',              '#FFF3E0', '#E65100'], // V
+];
+
+// Lebar kolom A–V (piksel), urutan sama dengan HEADER_ABSENSI.
+const LEBAR_KOLOM_ABSENSI = [
+  90, 80, 130, 180, 70, 70, 90, 90, 90, 90, 70,
+  100, 60, 60, 60, 120, 140, 180, 120, 200, 180, 180,
+];
+
+// ── Master_Data — rentang & posisi kolom ──────────────────────────────
+// Dibaca di banyak tempat (append, Web App, rekap, menu staf, diagnostik).
+// Ubah di sini saja kalau struktur Master_Data berubah atau staf > 197 orang.
+const MASTER_RANGE = 'A4:D200';
+// Indeks 0-based di dalam satu baris hasil getRange(MASTER_RANGE).getValues()
+const MCOL_DIVISI = 0; // A
+const MCOL_NAMA   = 1; // B
+const MCOL_EMAIL  = 2; // C
+const MCOL_AKTIF  = 3; // D (TRUE/FALSE)
+
+// ── Batas durasi satu shift (jam) ─────────────────────────────────────
+// Rumus kolom L menganggap pulang < masuk sebagai shift lintas malam, jadi
+// jam pulang yang "terbalik" (mis. masuk 08:00 kemarin, pulang diisi 07:50
+// besok paginya karena lupa clock-out) menjadi ~24 jam kerja. Nilai ini
+// TIDAK mengubah rumus; dipakai Web App untuk:
+//   - hanya mengarahkan staf ke baris kemarin bila jam masuk kemarin belum
+//     lewat BATAS_JAM_SHIFT jam (shift malam 22:00–06:00 = 8 jam, aman);
+//   - menolak stamp yang membuat durasi masuk→pulang melebihi batas ini.
+const BATAS_JAM_SHIFT = 20;
+
+// ── Batas telat (menit setelah jam mulai plan) ────────────────────────
+// Jam masuk yang lebih dari BATAS_TELAT_MENIT setelah jam mulai PLAN (kolom S)
+// wajib disertai alasan telat (kolom U). Dulu hanya dicek di browser (angka
+// 30 ditulis mati di WebApp.html) dan plan masih bisa diubah setelah
+// clock-in, jadi catatan akhirnya bisa "plan 08:00, masuk 08:32, tanpa
+// alasan". Sekarang server ikut menegakkan aturan ini (Web App dan edit
+// langsung di sheet) dan plan terkunci untuk staf setelah jam masuk terisi.
+// Web App membaca angka ini dari server (getDataHariIni). Tidak dipakai rumus
+// atau rekap.
+const BATAS_TELAT_MENIT = 30;
+
+// ── CacheService — jembatan Web App (jalan sebagai staf) ke _AuditLog ──
+// Web App berjalan atas nama staf (USER_ACCESSING), yang tidak bisa menulis
+// _AuditLog. CacheService tidak butuh scope OAuth baru, jadi staf tidak perlu
+// memberi izin ulang. Datanya sementara (maks. 6 jam), karena itu trigger
+// rawatServer (tiap 2 jam, jalan sebagai owner) memindahkannya ke _AuditLog.
+const CACHE_TTL_DETIK      = 21600;   // maksimum yang diizinkan CacheService
+const CACHE_PREFIX_AUDIT   = 'auditq_';
+const CACHE_SLOT_AUDIT_MS  = 10 * 60 * 1000;   // satu kunci antrean per 10 menit

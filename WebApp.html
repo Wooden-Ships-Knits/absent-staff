@@ -292,6 +292,44 @@
     .mt14 { margin-top: 14px; }
     .hidden { display: none !important; }
 
+    /* ═══════════════════════════════════
+       TAB BAR (Hari Ini / Riwayat)
+    ═══════════════════════════════════ */
+    .tab-bar {
+      display: flex; gap: 6px;
+      background: #e9edec; border-radius: 12px;
+      padding: 4px; margin-bottom: 12px;
+    }
+    .tab-btn {
+      flex: 1; border: none; background: transparent;
+      padding: 10px; border-radius: 9px;
+      font-size: 14px; font-weight: 600; color: var(--muted);
+      cursor: pointer; transition: background .15s, color .15s;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .tab-btn.active { background: white; color: var(--primary-dark); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+
+    /* ═══════════════════════════════════
+       RIWAYAT LIST
+    ═══════════════════════════════════ */
+    #state-riwayat .card { padding: 6px 4px; }
+    .riwayat-item {
+      display: flex; gap: 12px; align-items: flex-start;
+      padding: 12px 12px; border-bottom: 1px solid #f2f2f2;
+    }
+    .riwayat-item:last-child { border-bottom: none; }
+    .riwayat-date { width: 62px; flex-shrink: 0; text-align: center; }
+    .riwayat-day  { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; }
+    .riwayat-tgl  { font-size: 13px; font-weight: 600; color: var(--text); margin-top: 2px; }
+    .riwayat-body { flex: 1; min-width: 0; }
+    .riwayat-status { font-size: 14px; font-weight: 700; }
+    .riwayat-jam  { font-size: 13px; color: var(--text); margin-top: 3px; }
+    .riwayat-eff  { color: var(--muted); font-weight: 400; }
+    .riwayat-ket  { font-size: 12px; color: var(--muted); font-style: italic; margin-top: 3px; word-break: break-word; }
+    .riwayat-empty, .riwayat-loading, .riwayat-error {
+      text-align: center; padding: 24px 12px; color: var(--muted); font-size: 14px;
+    }
+
 
     /* ═══════════════════════════════════════════════════════
        RESPONSIVE — SMALL PHONES (≤ 360px)
@@ -444,6 +482,16 @@
         🌙 Anda sedang mengisi shift <b>kemarin</b> (<span id="n-yesterday-date"></span>).<br>
         Aksi clock-out akan dicatat di baris tanggal tersebut.
       </div>
+      <div id="n-lupa-pulang" class="alert alert-warn hidden">
+        ⚠️ Jam pulang Anda tanggal <b><span id="n-lupa-pulang-date"></span></b> belum diisi.<br>
+        Hubungi admin untuk mengoreksinya. Absen hari ini tetap bisa diisi seperti biasa.
+      </div>
+
+      <!-- TAB BAR — muncul hanya setelah status Hadir terisi (stamping/locked) -->
+      <div id="tab-bar" class="tab-bar hidden">
+        <button class="tab-btn active" id="tab-hariini" onclick="switchTab('hariini')">📋&nbsp; Hari Ini</button>
+        <button class="tab-btn" id="tab-riwayat" onclick="switchTab('riwayat')">📜&nbsp; Riwayat</button>
+      </div>
 
       <!-- PLAN CARD — selalu tampil kecuali locked -->
       <div id="plan-card" class="card hidden">
@@ -459,6 +507,9 @@
           </div>
         </div>
         <button class="btn btn-outline" id="btn-plan" onclick="submitPlan()">💾&nbsp; Simpan Plan</button>
+        <div id="plan-lock-note" class="alert alert-warn hidden" style="margin-bottom:0">
+          🔒 Plan terkunci setelah jam masuk dicatat. Hubungi admin kalau plan perlu dikoreksi.
+        </div>
       </div>
 
       <!-- STATE: blank -->
@@ -551,6 +602,13 @@
         <div class="lock-banner mt14">🔒 Data terkunci — 30 menit setelah jam pulang</div>
       </div>
 
+      <!-- STATE: riwayat -->
+      <div id="state-riwayat" class="hidden">
+        <div class="card">
+          <div id="riwayat-list"></div>
+        </div>
+      </div>
+
     </div><!-- /col-right -->
   </div><!-- /main -->
 
@@ -593,6 +651,13 @@
       hide('n-yesterday');
     }
 
+    if (d.kemarinBelumPulang) {
+      setText('n-lupa-pulang-date', d.kemarinBelumPulang);
+      show('n-lupa-pulang');
+    } else {
+      hide('n-lupa-pulang');
+    }
+
     var planEl = el('u-plan');
     if (d.plan) {
       setText('u-plan', '🕐 ' + d.plan);
@@ -612,6 +677,12 @@
     if (parts.length === 2) { start = parts[0].trim(); end = parts[1].trim(); }
     el('inp-plan-start').value = start;
     el('inp-plan-end').value   = end;
+    // Plan terkunci setelah jam masuk tercatat (server juga menolak perubahan).
+    var planTerkunci = !!(d.fields && d.fields.masuk);
+    el('inp-plan-start').disabled = planTerkunci;
+    el('inp-plan-end').disabled   = planTerkunci;
+    if (planTerkunci) { hide('btn-plan'); show('plan-lock-note'); }
+    else              { show('btn-plan'); hide('plan-lock-note'); }
     // Tampilkan card hanya jika tidak locked
     if (!d.locked) show('plan-card');
     else hide('plan-card');
@@ -624,6 +695,7 @@
     var s = d.fields.status;
 
     if (!s) {
+      hideTabBar();
       showState('blank');
       // Tombol "Saya Hadir" butuh plan tersimpan dulu.
       // "Tidak Hadir" tidak butuh plan (Izin/Sakit/Alpha tidak kerja).
@@ -632,6 +704,7 @@
       if (hasPlan) hide('hadir-plan-hint'); else show('hadir-plan-hint');
 
     } else if (s === 'Izin' || s === 'Sakit' || s === 'Alpha') {
+      hideTabBar();
       hide('plan-card');
       var icons = { Izin: '📝', Sakit: '🤒', Alpha: '❌' };
       setText('absent-icon',       icons[s] || '📝');
@@ -642,6 +715,8 @@
 
     } else if (s === 'Hadir' && d.locked) {
       renderSummary('summary-locked', d.fields, false);
+      _hariIniStateName = 'locked';
+      showTabBar();
       showState('locked');
 
     } else {
@@ -649,8 +724,87 @@
       setDefaultAction(d.fields);
       prefillTime();
       onActionChange();
+      _hariIniStateName = 'stamping';
+      showTabBar();
       showState('stamping');
     }
+  }
+
+  // ── Tab bar: "Hari Ini" vs "Riwayat" — tampil hanya setelah Hadir diisi ──
+  var _hariIniStateName = 'stamping'; // state mana yang aktif di tab "Hari Ini"
+  var _riwayatLoaded    = false;
+
+  function hideTabBar() { hide('tab-bar'); }
+
+  function showTabBar() {
+    show('tab-bar');
+    el('tab-hariini').classList.add('active');
+    el('tab-riwayat').classList.remove('active');
+    _riwayatLoaded = false; // data bisa berubah — muat ulang saat tab dibuka lagi
+  }
+
+  function switchTab(tab) {
+    el('tab-hariini').classList.toggle('active', tab === 'hariini');
+    el('tab-riwayat').classList.toggle('active', tab === 'riwayat');
+    if (tab === 'riwayat') {
+      hide('plan-card');
+      showState('riwayat');
+      if (!_riwayatLoaded) loadRiwayat();
+    } else {
+      if (_data && !_data.locked) show('plan-card'); else hide('plan-card');
+      showState(_hariIniStateName);
+    }
+  }
+
+  // ── Muat riwayat absensi dari server ──────────────────────────────────
+  function loadRiwayat() {
+    el('riwayat-list').innerHTML = '<div class="riwayat-loading">Memuat riwayat…</div>';
+    google.script.run
+      .withSuccessHandler(function (rows) {
+        _riwayatLoaded = true;
+        renderRiwayat(rows);
+      })
+      .withFailureHandler(function (err) {
+        el('riwayat-list').innerHTML =
+          '<div class="riwayat-error">❌ Gagal memuat riwayat: ' + escapeHtml(err.message || String(err)) + '</div>';
+      })
+      .getRiwayatAbsensi();
+  }
+
+  function renderRiwayat(rows) {
+    if (!rows || rows.length === 0) {
+      el('riwayat-list').innerHTML = '<div class="riwayat-empty">Belum ada riwayat absensi.</div>';
+      return;
+    }
+    var icons  = { Hadir: '✅', Izin: '📝', Sakit: '🤒', Alpha: '❌' };
+    var colors = { Hadir: 'var(--green)', Izin: 'var(--orange)', Sakit: 'var(--orange)', Alpha: 'var(--red)' };
+    var html = '';
+    rows.forEach(function (r) {
+      var icon  = icons[r.status]  || '—';
+      var color = colors[r.status] || 'var(--muted)';
+      html +=
+        '<div class="riwayat-item">' +
+          '<div class="riwayat-date">' +
+            '<div class="riwayat-day">' + escapeHtml(r.hari) + '</div>' +
+            '<div class="riwayat-tgl">' + escapeHtml(r.tanggal) + '</div>' +
+          '</div>' +
+          '<div class="riwayat-body">' +
+            '<div class="riwayat-status" style="color:' + color + '">' + icon + ' ' + escapeHtml(r.status || '—') + '</div>' +
+            (r.status === 'Hadir'
+              ? '<div class="riwayat-jam">🕐 ' + (r.masuk || '—') + ' – ' + (r.pulang || '—') +
+                (r.jamEfektif && r.jamEfektif !== '00:00' ? ' <span class="riwayat-eff">(' + r.jamEfektif + ')</span>' : '') +
+                '</div>'
+              : (r.keterangan ? '<div class="riwayat-ket">"' + escapeHtml(r.keterangan) + '"</div>' : '')) +
+          '</div>' +
+        '</div>';
+    });
+    el('riwayat-list').innerHTML = html;
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   // ── Render ringkasan aksi ─────────────────────────────────────────────
@@ -736,6 +890,8 @@
     el('sel-action').value = 'masuk';
     prefillTime();
     onActionChange();
+    _hariIniStateName = 'stamping';
+    showTabBar();
     showState('stamping');
   }
 
@@ -873,6 +1029,17 @@
     return h * 60 + m;
   }
 
+  // ── Menit pulang lebih awal dari plan (positif = lebih awal) ──────────
+  // SAMA PERSIS dengan _menitPulangAwal_ di server (Utils.js): dihitung
+  // sebagai lama kerja sejak jam mulai plan, supaya shift lintas tengah malam
+  // dan lembur lewat tengah malam terbaca benar. null = tidak dinilai.
+  function menitPulangAwal(planStart, planEnd, pulang) {
+    var lamaPlan = (planEnd - planStart + 1440) % 1440;
+    if (lamaPlan === 0) return null;
+    var lamaKerja = (pulang - planStart + 1440) % 1440;
+    return lamaPlan - lamaKerja;
+  }
+
   // ── Tampilkan/sembunyikan field alasan telat atau pulang awal ─────────
   function checkLateNote() {
     var sec = el('late-note-section');
@@ -894,10 +1061,14 @@
       sec.classList.add('hidden');
       return;
     }
-    if (action === 'masuk' && entered > planStart + 30) {
+    // Batas telat dari server (BATAS_TELAT_MENIT). Server menegakkan aturan
+    // yang sama persis (_menitTelat_), jadi kolom alasan selalu tampil setiap
+    // kali server akan menuntutnya.
+    var batasTelat = (_data && typeof _data.batasTelatMenit === 'number') ? _data.batasTelatMenit : 30;
+    if (action === 'masuk' && entered > planStart + batasTelat) {
       setText('late-note-title', 'Alasan Telat');
       sec.classList.remove('hidden');
-    } else if (action === 'pulang' && entered < planEnd) {
+    } else if (action === 'pulang' && (menitPulangAwal(planStart, planEnd, entered) || 0) > 0) {
       setText('late-note-title', 'Alasan Pulang Awal');
       sec.classList.remove('hidden');
     } else {
@@ -959,7 +1130,7 @@
   }
 
   // ── State machine ─────────────────────────────────────────────────────
-  var STATES = ['blank', 'nothadir', 'absent', 'stamping', 'locked'];
+  var STATES = ['blank', 'nothadir', 'absent', 'stamping', 'locked', 'riwayat'];
   function showState(name) {
     STATES.forEach(function (s) {
       var node = document.getElementById('state-' + s);

@@ -6,7 +6,8 @@
 //   setupProteksiMaster()  — kunci sheet Master_Data
 //   setupValidasiBaris()   — pasang dropdown & validasi format jam per baris baru
 //   setupValidasi()        — pasang validasi ke seluruh sheet yang sudah ada data
-//   proteksiBarisBaru()    — proteksi range E:O per staf + P:Q khusus admin
+//   proteksiBarisBaru()    — pastikan proteksi permanen sheet (A:D, E:K, L:Q)
+//   perbaikiProteksiSheet()— migrasi proteksi gaya lama + tambal yang kurang
 // ═══════════════════════════════════════════════════════════════════════
 
 // ── buatSheetBulanBaru — Buat sheet divisi bulan berjalan + append hari ini ─
@@ -46,83 +47,8 @@ function _buatSheetBulanUntuk(refDate) {
     }
 
     const sheet = ss.insertSheet(namaSheet);
-    sheet.setTabColor('#1D9E75');
-    sheet.setHiddenGridlines(true);
-
-    // Baris 1: Judul
-    sheet.getRange(1, 1, 1, TOTAL_COL).merge()
-      .setValue('ABSENSI ' + divisi + ' — ' +
-        Utilities.formatDate(refDate, CONFIG.TIMEZONE, 'MMMM yyyy').toUpperCase())
-      .setBackground('#0F6E56').setFontColor('#FFFFFF')
-      .setFontSize(12).setFontWeight('bold')
-      .setHorizontalAlignment('center').setVerticalAlignment('middle');
-    sheet.setRowHeight(1, 28);
-
-    // Baris 2: Legenda warna
-    const legends = [
-      [1,  4, 'ABU = sudah lewat',    '#F1EFE8', '#5F5E5A'],
-      [5,  4, 'PUTIH = bisa diedit',  '#FFFFFF',  '#2C2C2A'],
-      [9,  4, 'UNGU = formula auto',  '#EEEDFE',  '#534AB7'],
-      [13, 10, 'KUNING = hari ini',    '#FFF9C4',  '#633806'],
-    ];
-    for (const [startCol, span, text, bg, fg] of legends) {
-      sheet.getRange(2, startCol, 1, span).merge()
-        .setValue(text).setBackground(bg).setFontColor(fg)
-        .setFontSize(9).setFontWeight('bold')
-        .setHorizontalAlignment('center')
-        .setBorder(true,true,true,true,false,false,
-          '#B0D9C8', SpreadsheetApp.BorderStyle.SOLID);
-    }
-    sheet.setRowHeight(2, 16);
-
-    // Baris 3: Header kolom
-    const headers = [
-      ['Tanggal',                           '#1D9E75', '#FFFFFF'],
-      ['Hari',                              '#1D9E75', '#FFFFFF'],
-      ['Nama',                              '#1D9E75', '#FFFFFF'],
-      ['Email',                             '#1D9E75', '#FFFFFF'],
-      ['Status ▾',                          '#E1F5EE', '#085041'],
-      ['Masuk',                             '#E1F5EE', '#085041'],
-      ['Ist. Pertama\nMulai',               '#E1F5EE', '#085041'],
-      ['Ist. Pertama\nSelesai',             '#E1F5EE', '#085041'],
-      ['Ist. Kedua\nMulai',                 '#E1F5EE', '#085041'],
-      ['Ist. Kedua\nSelesai',               '#E1F5EE', '#085041'],
-      ['Pulang',                            '#E1F5EE', '#085041'],
-      ['Jam Efektif 🔒',                    '#1D9E75', '#FFFFFF'],
-      ['Regular Hours',                     '#E1F5EE', '#085041'],
-      ['OT 1',                              '#E1F5EE', '#085041'],
-      ['OT 2',                              '#E1F5EE', '#085041'],
-      ['NOTE',                              '#E1F5EE', '#085041'],
-      ['SUNDAY/RED DAY\nFILL: DOUBLE/SWAP', '#E1F5EE', '#085041'],
-      ['KETERANGAN\nTIDAK HADIR',           '#E1F5EE', '#085041'],
-      ['PLAN',                              '#1D9E75', '#FFFFFF'],
-      ['UPC / PC\nSTATUS',                  '#E1F5EE', '#085041'],
-      ['CATATAN\nTELAT',                    '#FFF3E0', '#E65100'],
-      ['CATATAN\nPULANG AWAL',              '#FFF3E0', '#E65100'],
-    ];
-    for (let col = 0; col < headers.length; col++) {
-      const [text, bg, fg] = headers[col];
-      sheet.getRange(3, col + 1)
-        .setValue(text).setBackground(bg).setFontColor(fg)
-        .setFontWeight('bold').setFontSize(9)
-        .setHorizontalAlignment('center').setVerticalAlignment('middle')
-        .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
-        .setBorder(true,true,true,true,false,false,
-          '#B0D9C8', SpreadsheetApp.BorderStyle.SOLID);
-    }
-    sheet.setRowHeight(3, 44);
-
-    // Lebar kolom A–R
-    const colWidths = [90,80,130,180,70,70,90,90,90,90,70,100,60,60,60,120,140,180,120,200,180,180];
-    colWidths.forEach((w, i) => sheet.setColumnWidth(i + 1, w));
-    sheet.setFrozenRows(3);
-
-    // Kunci header — hanya owner yang bisa edit
-    const headerProt = sheet.getRange(1, 1, 3, TOTAL_COL).protect();
-    headerProt.setDescription('Header — hanya owner yang bisa edit');
-    headerProt.setWarningOnly(false);
-    headerProt.removeEditors(headerProt.getEditors());
-    headerProt.addEditor(Session.getEffectiveUser());
+    _tulisStrukturSheetAbsensi(sheet, divisi, refDate);
+    _proteksiHeaderAbsensi(sheet);
 
     hasil.push('✓ ' + namaSheet + ' dibuat (kosong — baris diisi appendHariIni/appendBesok)');
   }
@@ -130,11 +56,79 @@ function _buatSheetBulanUntuk(refDate) {
   return hasil;
 }
 
+// ── _tulisStrukturSheetAbsensi — Judul, legenda, header, lebar kolom ──
+// SATU sumber tampilan baris 1–3 sheet absensi. Dipakai _buatSheetBulanUntuk()
+// (di atas) dan generateFullMonth() (Rekap.js) — sebelumnya keduanya menyalin
+// blok yang sama sehingga bisa berbeda diam-diam kalau hanya satu yang diubah.
+// Teks & lebar kolom diambil dari HEADER_ABSENSI / LEBAR_KOLOM_ABSENSI
+// (Config.js). Teks header kolom Tanggal & Nama juga dipakai _isSheetAbsensi()
+// untuk mengenali sheet absensi.
+function _tulisStrukturSheetAbsensi(sheet, divisi, refDate) {
+  sheet.setTabColor('#1D9E75');
+  sheet.setHiddenGridlines(true);
+
+  // Baris 1: Judul
+  sheet.getRange(1, 1, 1, TOTAL_COL).merge()
+    .setValue('ABSENSI ' + divisi + ' — ' +
+      Utilities.formatDate(refDate, CONFIG.TIMEZONE, 'MMMM yyyy').toUpperCase())
+    .setBackground('#0F6E56').setFontColor('#FFFFFF')
+    .setFontSize(12).setFontWeight('bold')
+    .setHorizontalAlignment('center').setVerticalAlignment('middle');
+  sheet.setRowHeight(1, 28);
+
+  // Baris 2: Legenda warna. Legenda terakhir melebar sampai kolom terakhir.
+  const legends = [
+    [1,  4, 'ABU = sudah lewat',    '#F1EFE8', '#5F5E5A'],
+    [5,  4, 'PUTIH = bisa diedit',  '#FFFFFF',  '#2C2C2A'],
+    [9,  4, 'UNGU = formula auto',  '#EEEDFE',  '#534AB7'],
+    [13, _lebarKolom(13, TOTAL_COL), 'KUNING = hari ini', '#FFF9C4', '#633806'],
+  ];
+  for (const [startCol, span, text, bg, fg] of legends) {
+    sheet.getRange(2, startCol, 1, span).merge()
+      .setValue(text).setBackground(bg).setFontColor(fg)
+      .setFontSize(9).setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setBorder(true,true,true,true,false,false,
+        '#B0D9C8', SpreadsheetApp.BorderStyle.SOLID);
+  }
+  sheet.setRowHeight(2, 16);
+
+  // Baris 3: Header kolom
+  for (let col = 0; col < HEADER_ABSENSI.length; col++) {
+    const [text, bg, fg] = HEADER_ABSENSI[col];
+    sheet.getRange(3, col + 1)
+      .setValue(text).setBackground(bg).setFontColor(fg)
+      .setFontWeight('bold').setFontSize(9)
+      .setHorizontalAlignment('center').setVerticalAlignment('middle')
+      .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
+      .setBorder(true,true,true,true,false,false,
+        '#B0D9C8', SpreadsheetApp.BorderStyle.SOLID);
+  }
+  sheet.setRowHeight(3, 44);
+
+  LEBAR_KOLOM_ABSENSI.forEach((w, i) => sheet.setColumnWidth(i + 1, w));
+  sheet.setFrozenRows(3);
+}
+
+// ── _proteksiHeaderAbsensi — Kunci baris 1–3, hanya akun pemanggil ────
+// Dipakai _buatSheetBulanUntuk() dan generateFullMonth() (Rekap.js).
+// Proteksi segmen yang diparkir di _BARIS_PARKIR (lihat di bawah) sengaja
+// bertumpuk dengan proteksi ini.
+function _proteksiHeaderAbsensi(sheet) {
+  const headerProt = sheet.getRange(1, 1, 3, TOTAL_COL).protect();
+  headerProt.setDescription('Header — hanya owner yang bisa edit');
+  headerProt.setWarningOnly(false);
+  headerProt.removeEditors(headerProt.getEditors());
+  if (headerProt.canDomainEdit()) headerProt.setDomainEdit(false);
+  headerProt.addEditor(Session.getEffectiveUser());
+  return headerProt;
+}
+
 // ── setupProteksiMaster — Kunci sheet Master_Data ─────────────────────
 // Hapus proteksi lama lalu kunci seluruh sheet untuk owner + admin
-// (ADMIN_EMAILS diambil dinamis dari spreadsheet Settings via _loadSettings).
+// (CONFIG.ADMIN_EMAILS di Config.js).
 function setupProteksiMaster() {
-  _loadSettings();
+  _requireAdmin();
   const ss     = SpreadsheetApp.getActiveSpreadsheet();
   const master = ss.getSheetByName(CONFIG.SHEET_MASTER);
   if (!master) return;
@@ -146,6 +140,7 @@ function setupProteksiMaster() {
   prot.setDescription('Hanya HRD/owner yang bisa edit Master_Data');
   prot.setWarningOnly(false);
   prot.removeEditors(prot.getEditors());
+  if (prot.canDomainEdit()) prot.setDomainEdit(false);
   prot.addEditor(Session.getEffectiveUser());
   for (const adminEmail of CONFIG.ADMIN_EMAILS) {
     try { prot.addEditor(adminEmail); } catch(e) {}
@@ -170,14 +165,15 @@ function setupValidasiBaris(sheet, startRow, numRows) {
   // F: Masuk — wajib diisi dengan format HH:MM
   sheet.getRange(startRow, COL_MASUK, numRows, 1).setDataValidation(
     SpreadsheetApp.newDataValidation()
-      .requireFormulaSatisfied('=ISNUMBER(TIMEVALUE(F' + startRow + '))')
+      .requireFormulaSatisfied('=ISNUMBER(TIMEVALUE(' + columnToLetter(COL_MASUK) + startRow + '))')
       .setHelpText('Format jam: HH:MM — contoh 07:30')
       .setAllowInvalid(false).build()
   );
 
   // G–K: opsional, jika diisi harus HH:MM
-  ['G','H','I','J','K'].forEach((col, idx) => {
-    sheet.getRange(startRow, COL_IST1_M + idx, numRows, 1).setDataValidation(
+  [COL_IST1_M, COL_IST1_S, COL_IST2_M, COL_IST2_S, COL_PULANG].forEach(c => {
+    const col = columnToLetter(c);
+    sheet.getRange(startRow, c, numRows, 1).setDataValidation(
       SpreadsheetApp.newDataValidation()
         .requireFormulaSatisfied(
           '=OR(' + col + startRow + '="",ISNUMBER(TIMEVALUE(' + col + startRow + ')))'
@@ -223,130 +219,585 @@ function setupValidasi(sheet) {
   Logger.log('Validasi selesai: ' + sheet.getName());
 }
 
-// ── proteksiBarisBaru — Proteksi range per staf + admin-only P:Q ──────
-// Langkah:
-//   1. Hapus proteksi range lama yang overlap dengan baris baru
-//   2. Buat proteksi E:O per staf (hanya email staf + owner yang bisa edit)
-//   3. Buat proteksi P:Q khusus admin (owner + ADMIN_EMAILS)
-function proteksiBarisBaru(sheet, divisi, startRow, numRows) {
-  const ss     = SpreadsheetApp.getActiveSpreadsheet();
-  const master = ss.getSheetByName(CONFIG.SHEET_MASTER);
-  if (!master) return;
+// ── PROT_DESC — Identitas proteksi permanen per sheet absensi ─────────
+// Deskripsi dipakai sebagai KUNCI PENCARIAN: _pastikanProteksiSheet()
+// menemukan kembali proteksinya lewat string ini untuk memutuskan "buat baru"
+// vs "geser yang sudah ada". Jangan diubah tanpa menjalankan
+// perbaikiProteksiSheet() sesudahnya — proteksi lama akan jadi yatim dan
+// tetap mengunci sel tanpa ada yang mengelolanya.
+const PROT_DESC = {
+  AD       : 'Sistem — A:D terkunci (admin only)',
+  LQ       : 'Sistem — L:Q formula & admin only',
+  EK_DEPAN : 'Sistem — E:K baris mendatang (admin only)',
+  RV_DEPAN : 'Sistem — R:V baris mendatang (admin only)',
+  // Dipakai _bersihkanProteksiLama() di Append.js. Nilainya SAMA PERSIS dengan
+  // deskripsi yang dipakai versi sebelumnya, supaya proteksi konsolidasi yang
+  // sudah terpasang di sheet lama tetap dikenali dan tidak dibuat ulang.
+  LAMPAU   : 'Hari lalu — terkunci (konsolidasi)',
+};
 
-  const owner  = Session.getEffectiveUser();
-  const endRow = startRow + numRows - 1;
+// Proteksi per staf: satu baris miliknya sendiri di blok hari berjalan.
+// Deskripsinya diakhiri email supaya bisa dicari kembali secara deterministik
+// dan supaya pemiliknya terbaca langsung dari daftar proteksi Google Sheets.
+const PROT_STAF_EK = 'Staf E:K — ';
+const PROT_STAF_RV = 'Staf R:V — ';
 
-  // Step 1: Hapus proteksi lama yang overlap
-  const existingProtRanges = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE);
-  for (const prot of existingProtRanges) {
-    const pr  = prot.getRange();
-    const ps  = pr.getRow();
-    const pe  = pr.getLastRow();
-    if (ps <= endRow && pe >= startRow) {
-      prot.remove();
-      Logger.log('🗑 Hapus proteksi lama: baris ' + ps + '–' + pe);
-    }
+// ── _isProteksiGayaLama — Kenali proteksi buatan desain sebelumnya ────
+// Desain lama menaruh satu proteksi per staf per hari ('Nama — email (baris
+// X–Y)') plus blok harian 'Admin only — A:D/P:Q ...'. Semuanya harus dibuang
+// saat migrasi: kalau dibiarkan, ia tumpang tindih dengan proteksi permanen
+// yang baru, dan sel di irisan dua proteksi hanya bisa diedit oleh orang yang
+// jadi editor di KEDUANYA — staf akan terkunci dari barisnya sendiri.
+function _isProteksiGayaLama(desc) {
+  return /^Admin only — (P:Q|A:D)/.test(desc)      // blok harian gaya lama
+      || / \(baris \d+–\d+\)$/.test(desc)          // 'Nama — email (baris X–Y)'
+      || desc === 'Sistem — E:K input staf';       // blok E:K antara, tanpa isolasi
+}
+
+// ── _isProteksiSistem — Proteksi yang dikelola _pastikanProteksiSheet ─
+// Rentangnya digeser tiap hari oleh fungsi itu, jadi tidak boleh dihapus pihak
+// lain: membuat ulang satu proteksi memakan ~2 menit (dua tulis ACL). Dipakai
+// _bersihkanProteksiLama() di Append.js sebagai guard.
+function _isProteksiSistem(desc) {
+  const d = desc || '';
+  return d === PROT_DESC.AD
+      || d === PROT_DESC.LQ
+      || d === PROT_DESC.EK_DEPAN
+      || d === PROT_DESC.RV_DEPAN
+      // Awalan, bukan sama-dengan: proteksi hari lampau kini bisa terpecah jadi
+      // beberapa segmen ('… (2)', '… (3)') supaya baris yang belum isi jam
+      // pulang tidak ikut terkunci. Lihat _selaraskanSegmenProteksi() di bawah.
+      || d.indexOf(PROT_DESC.LAMPAU) === 0
+      || d.indexOf(PROT_STAF_EK) === 0
+      || d.indexOf(PROT_STAF_RV) === 0;
+}
+
+// ── _emailStafAktif — Daftar email staf aktif untuk satu divisi ───────
+function _emailStafAktif(divisi) {
+  const master = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CONFIG.SHEET_MASTER);
+  if (!master) return [];
+  const target = String(divisi).trim().toUpperCase();
+  return master.getRange(MASTER_RANGE).getValues()
+    .filter(r => String(r[MCOL_DIVISI]).trim().toUpperCase() === target &&
+                 String(r[MCOL_AKTIF]).trim().toUpperCase() === 'TRUE')
+    .map(r => String(r[MCOL_EMAIL]).trim().toLowerCase())
+    .filter(Boolean);
+}
+
+// ── _cariProteksi — Temukan proteksi berdasarkan deskripsi persis ─────
+function _cariProteksi(sheet, desc) {
+  for (const p of sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE)) {
+    if (p.getDescription() === desc) return p;
+  }
+  return null;
+}
+
+// ── _sinkronEditorProteksi — Samakan daftar editor, tulis seminimal mungkin ─
+// INI operasi termahal di seluruh sistem. Pada spreadsheet ini satu tulis ACL
+// memakan ~40 detik (terukur lewat Diagnostik.js: removeEditors 17 editor =
+// 82 dtk, addEditor = 38–43 dtk). Karena itu fungsi ini membandingkan dulu dan
+// hanya menulis kalau memang beda — pada hari biasa daftar editor tidak
+// berubah sama sekali sehingga biayanya NOL. getEditors() sendiri cuma ~1 ms,
+// jadi pengecekannya praktis gratis.
+// Return: jumlah operasi tulis ACL yang benar-benar dilakukan.
+function _sinkronEditorProteksi(prot, perluEmail, kebal) {
+  const perlu = new Set(
+    perluEmail.map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
+  );
+
+  const ada = new Set(
+    prot.getEditors()
+      .map(u => { try { return String(u.getEmail() || '').toLowerCase(); } catch(e) { return ''; } })
+      .filter(Boolean)
+  );
+
+  // kebal = alamat yang tidak boleh/tidak bisa dicabut: owner spreadsheet dan
+  // akun yang menjalankan script. Google menolak pencabutan owner, dan owner
+  // selalu ikut terbawa di daftar editor proteksi baru. Tanpa pengecualian ini
+  // setiap pemanggilan akan mengira ada editor "berlebih" lalu menulis ulang
+  // ACL sia-sia tiap hari — persis biaya yang sedang kita hilangkan.
+  const kebalSet = new Set(
+    (kebal || []).map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
+  );
+
+  const lebih  = [...ada].filter(e => !kebalSet.has(e) && !perlu.has(e));
+  const kurang = [...perlu].filter(e => !ada.has(e));
+
+  let tulis = 0;
+
+  // Kalau file di-share ke seluruh domain ("semua orang di <domain> bisa
+  // edit"), proteksi baru ikut mewarisi izin domain itu dan SEMUA user domain
+  // tetap bisa mengedit rentang ini walaupun tidak ada di daftar editor.
+  // Matikan sekali; canDomainEdit() sendiri murah, jadi di hari biasa nol tulis.
+  if (prot.canDomainEdit()) {
+    try { prot.setDomainEdit(false); tulis++; }
+    catch(e) { Logger.log('⚠ setDomainEdit(false) gagal: ' + e.message); }
   }
 
-  // Step 2: Ambil staf divisi dari Master_Data
-  const masterData = master.getRange('A4:D200').getValues()
-    .filter(r =>
-      r[0] !== '' &&
-      String(r[0]).trim().toUpperCase() === divisi.trim().toUpperCase() &&
-      String(r[3]).trim().toUpperCase() === 'TRUE'
-    );
-
-  if (masterData.length === 0) {
-    Logger.log('⚠ Tidak ada staf aktif untuk divisi: ' + divisi);
-    return;
+  if (lebih.length) {
+    try { prot.removeEditors(lebih); tulis++; }
+    catch(e) { Logger.log('⚠ removeEditors gagal: ' + e.message); }
   }
 
-  // Step 3: Kelompokkan nomor baris per nama staf
-  const newData       = sheet.getRange(startRow, 1, numRows, TOTAL_COL).getValues();
-  const barisPerOrang = {};
-  for (let i = 0; i < newData.length; i++) {
-    const nama = String(newData[i][COL_NAMA - 1]).trim();
-    if (!nama) continue;
-    if (!barisPerOrang[nama]) barisPerOrang[nama] = [];
-    barisPerOrang[nama].push(startRow + i);
-  }
-
-  // Step 4: Proteksi E:O per staf (staf hanya bisa edit barisnya sendiri)
-  let berhasil = 0;
-  for (const k of masterData) {
-    const nama  = String(k[1]).trim();
-    const email = String(k[2]).trim();
-    if (!nama || !email) continue;
-
-    const baris = barisPerOrang[nama];
-    if (!baris || baris.length === 0) {
-      Logger.log('⚠ ' + nama + ': tidak ada baris di range ' + startRow + '–' + endRow);
-      continue;
-    }
-
-    const range = sheet.getRange(
-      baris[0], COL_STATUS,
-      baris.length, COL_OT2 - COL_STATUS + 1  // E sampai O
-    );
-
-    const prot = range.protect();
-    prot.setDescription(nama + ' — ' + email +
-      ' (baris ' + baris[0] + '–' + baris[baris.length - 1] + ')');
-    prot.setWarningOnly(false);
-    prot.removeEditors(prot.getEditors());
-    prot.addEditor(owner);
-
+  // addEditors sekaligus = SATU tulis ACL (~40 dtk) untuk berapa pun jumlah
+  // alamatnya — itu inti penghematannya. Tapi satu alamat tak valid akan
+  // menggagalkan SELURUH batch, jadi kalau gagal diulang satu per satu supaya
+  // alamat bermasalahnya terisolasi dan tercatat. Lebih mahal, tapi hanya
+  // terjadi kalau memang ada email salah di Master_Data / ADMIN_EMAILS.
+  if (kurang.length) {
     try {
-      prot.addEditor(email);
-      berhasil++;
-      Logger.log('✓ Proteksi: ' + nama + ' baris ' + baris[0] + '–' + baris[baris.length - 1]);
+      prot.addEditors(kurang);
+      tulis++;
     } catch(e) {
-      Logger.log('⚠ Gagal tambah editor ' + email + ': ' + e.message);
-    }
-
-    // Admin juga bisa edit baris staf manapun (E:O)
-    for (const adminEmail of CONFIG.ADMIN_EMAILS) {
-      try { prot.addEditor(adminEmail); } catch(e) {}
+      Logger.log('⚠ addEditors batch gagal (' + e.message + ') — ulangi satu per satu');
+      for (const em of kurang) {
+        try { prot.addEditor(em); tulis++; }
+        catch(err) { Logger.log('   ✗ editor ditolak: ' + em + ' — ' + err.message); }
+      }
     }
   }
 
-  // Step 5: Proteksi P:Q — hanya admin
-  const rangePQ = sheet.getRange(startRow, COL_NOTE, numRows, 2);
-  const protPQ  = rangePQ.protect();
-  protPQ.setDescription('Admin only — P:Q baris ' + startRow + '–' + endRow);
-  protPQ.setWarningOnly(false);
-  protPQ.removeEditors(protPQ.getEditors());
-  protPQ.addEditor(owner);
-  for (const adminEmail of CONFIG.ADMIN_EMAILS) {
+  return tulis;
+}
+
+// ── _descSegmen — Deskripsi proteksi untuk segmen ke-i ────────────────
+// Segmen pertama memakai deskripsi dasar apa adanya supaya proteksi yang sudah
+// terpasang di sheet lama tetap dikenali dan tidak perlu dibuat ulang.
+function _descSegmen(base, i) {
+  return i === 0 ? base : base + ' (' + (i + 1) + ')';
+}
+
+// ── _BARIS_PARKIR — Tempat memarkir proteksi segmen yang tidak terpakai ─
+// Baris 1 adalah header. Memarkir jauh lebih murah daripada remove + create
+// (~2 menit per proteksi baru), dan baris header memang tidak boleh diedit
+// staf, jadi proteksi yang mampir ke sana tidak pernah menghalangi siapa pun.
+// Semua penyapu proteksi di sistem ini melewati baris ≤ 3, jadi yang terparkir
+// juga tidak akan terhapus tanpa sengaja.
+//
+// Ini SATU-SATUNYA tempat di sistem yang sengaja membiarkan proteksi bertumpuk
+// — dengan 'Header — hanya owner yang bisa edit' (dipasang saat sheet dibuat).
+// Aman karena kedua proteksi sama-sama tidak memuat staf sebagai editor: apa
+// pun aturan irisan yang dipakai Google, hasil untuk staf tetap "tertutup".
+// Alternatifnya, memarkir di lastRow + 1, justru berbahaya: baris besok yang
+// dibuat appendBesok pukul 22:00 akan tertimpa sampai lintasan berikutnya
+// pukul 00:05.
+const _BARIS_PARKIR = 1;
+
+// ── _selaraskanSegmenProteksi — Satu deskripsi dasar, banyak segmen ───
+// Memasang proteksi baris-penuh (A:V) untuk setiap segmen di `segmen`, lalu
+// memarkir proteksi segmen berlebih dari pemanggilan sebelumnya.
+//
+// Dipakai proteksi hari lampau — baik konsolidasi bulan berjalan
+// (_bersihkanProteksiLama) maupun segel bulan lewat (_segelSheetBulanLewat) —
+// yang kini harus melompati baris yang jam pulangnya belum diisi.
+//
+// Idempoten dan murah: rentang hanya digeser kalau memang beda, daftar editor
+// hanya ditulis kalau memang beda. Di hari yang tidak ada perubahan, biayanya
+// nol tulis ACL.
+//
+// budgetMs membatasi pembuatan proteksi BARU (~2 tulis ACL ≈ 80 detik masing-
+// masing). Segmen yang tidak kebagian anggaran dilaporkan lewat `tertunda` dan
+// dikerjakan pemanggilan berikutnya — barisnya sementara tanpa proteksi keras,
+// tapi tetap dijaga onEditInstalled dan Web App.
+// Return: { acl, dibuat, digeser, diparkir, tertunda }
+function _selaraskanSegmenProteksi(sheet, base, segmen, editor, kebal, budgetMs) {
+  const mulai = Date.now();
+  const batas = (typeof budgetMs === 'number') ? budgetMs : 120000; // ~2 menit
+  const hasil = { acl: 0, dibuat: 0, digeser: 0, diparkir: 0, tertunda: 0 };
+
+  for (let i = 0; i < segmen.length; i++) {
+    const desc = _descSegmen(base, i);
+    const s    = segmen[i];
+    let prot   = _cariProteksi(sheet, desc);
+
+    if (!prot) {
+      if (Date.now() - mulai > batas) { hasil.tertunda++; continue; }
+      prot = sheet.getRange(s.baris, 1, s.tinggi, TOTAL_COL).protect();
+      prot.setDescription(desc);
+      prot.setWarningOnly(false);
+      hasil.dibuat++;
+    } else {
+      const r = prot.getRange();
+      if (r.getRow()    !== s.baris || r.getNumRows()    !== s.tinggi ||
+          r.getColumn() !== 1       || r.getNumColumns() !== TOTAL_COL) {
+        prot.setRange(sheet.getRange(s.baris, 1, s.tinggi, TOTAL_COL));
+        hasil.digeser++;
+      }
+    }
+
+    hasil.acl += _sinkronEditorProteksi(prot, editor, kebal);
+  }
+
+  // Segmen berlebih — jumlah lubang berkurang sejak pemanggilan terakhir.
+  // Diparkir, bukan dihapus, supaya tidak perlu dibayar ulang saat lubangnya
+  // muncul lagi besok.
+  for (let i = segmen.length; ; i++) {
+    const prot = _cariProteksi(sheet, _descSegmen(base, i));
+    if (!prot) break;
+    const r = prot.getRange();
+    if (r.getRow() !== _BARIS_PARKIR || r.getNumRows() !== 1) {
+      prot.setRange(sheet.getRange(_BARIS_PARKIR, 1, 1, TOTAL_COL));
+      hasil.diparkir++;
+    }
+  }
+
+  return hasil;
+}
+
+// ── _pastikanProteksiSheet — Proteksi permanen per sheet, bukan per hari ──
+//
+// KENAPA DESAINNYA BEGINI
+// Versi lama membuat proteksi BARU setiap hari: satu per staf (E:O) plus blok
+// A:D dan P:Q. Padahal daftar editornya identik tiap hari. Dengan biaya ~40
+// detik per tulis ACL, 18 tulis per hari ≈ 15 menit — jauh di atas batas 6
+// menit Apps Script, sehingga appendBesok gagal 100% dan mati tepat di tahap
+// proteksi.
+//
+// Sekarang: TIGA proteksi permanen per sheet bulan, dibuat sekali lalu tiap
+// hari cuma digeser rentangnya dengan setRange() — operasi metadata rentang,
+// bukan tulis ACL.
+// TATA LETAK PROTEKSI (tidak ada rentang staf yang bertumpuk dengan rentang lain)
+//
+//   Jendela = baris pertama yang tanggalnya belum lewat s/d baris terakhir.
+//   Baris lampau dikunci proteksi konsolidasi (_bersihkanProteksiLama).
+//
+//   ┌ seluruh baris data (4 s/d terakhir) ───────────────────────────┐
+//   │ A:D  (1–4)   admin only — Tanggal/Hari/Nama/Email, diisi sistem │
+//   │ L:Q  (12–17) admin only — rumus L:O + NOTE (P) + SUNDAY (Q)     │
+//   └────────────────────────────────────────────────────────────────┘
+//   Di baris lampau, A:D & L:Q bertumpuk dengan proteksi konsolidasi —
+//   aman karena keduanya admin-only. Tujuannya: baris kemarin yang sengaja
+//   dilubangi (belum isi jam pulang) tetap terkunci di kolom sistem.
+//   ┌ blok HARI BERJALAN, per staf, satu baris masing-masing ────────┐
+//   │ E:K  (5–11)  admin + staf pemilik baris itu saja                │
+//   │ R:V  (18–22) admin + staf pemilik baris itu saja                │
+//   └────────────────────────────────────────────────────────────────┘
+//   ┌ baris bertanggal MENDATANG ────────────────────────────────────┐
+//   │ E:K  (5–11)  admin only — harinya belum tiba                    │
+//   │ R:V  (18–22) admin only                                         │
+//   └────────────────────────────────────────────────────────────────┘
+//
+// KENAPA SALING LEPAS, BUKAN BERTUMPUK
+// Cara paling ringkas sebenarnya satu blok E:K untuk semua staf, lalu proteksi
+// per baris ditumpuk di atasnya. Itu ditolak karena bergantung pada asumsi
+// bahwa sel di irisan dua proteksi hanya bisa diedit oleh editor KEDUANYA —
+// perilaku yang tidak didokumentasikan Google. Dengan rentang saling lepas,
+// isolasi per baris berlaku apa pun aturan irisannya.
+//
+// Web App berjalan atas nama staf (executeAs USER_ACCESSING), jadi staf harus
+// jadi editor pada baris miliknya sendiri supaya submit-nya tidak ditolak.
+// _doSubmitAbsensi_() hanya menulis ke E:K dan R:V — cocok dengan pembagian di
+// atas, dan tidak pernah menyentuh L:Q.
+//
+// Proteksi per staf mengikuti blok hari berjalan lewat setRange() saja, jadi
+// pergantian hari tidak memakan tulis ACL sama sekali. Supaya staf shift malam
+// (00:00–06:00) langsung dapat akses ke baris hari barunya, geserProteksiHarian()
+// dijadwalkan tiap tengah malam — lihat setupTrigger().
+//
+// PERUBAHAN PERILAKU yang disengaja: kolom L:O (rumus) kini benar-benar admin
+// only. Sebelumnya ikut masuk rentang E:O per staf sehingga staf sebenarnya
+// bisa menimpa rumus M/N/O.
+//
+// budgetMs membatasi pembuatan proteksi BARU (yang mahal) dalam satu eksekusi.
+// Sisanya dikerjakan pemanggilan berikutnya — fungsi ini idempoten, jadi aman
+// dan memang dirancang untuk dijalankan berulang sampai lengkap.
+function _pastikanProteksiSheet(sheet, divisi, budgetMs) {
+  const mulai   = Date.now();
+  const batas   = (typeof budgetMs === 'number') ? budgetMs : 140000; // ~2.3 menit
+  const lastRow = sheet.getLastRow();
+  const hasil   = { dibuat: [], digeser: [], acl: 0, tertunda: [], pesan: '' };
+
+  if (lastRow < 4) { hasil.pesan = 'belum ada baris data'; return hasil; }
+
+  // Jendela: baris pertama yang tanggalnya BELUM lewat, s/d baris terakhir
+  const today = getToday();
+  const kolA  = sheet.getRange(4, COL_TANGGAL, lastRow - 3, 1).getValues();
+  let barisMulai = -1;
+  for (let i = 0; i < kolA.length; i++) {
+    const d = kolA[i][0];
+    if (d instanceof Date && !isPast(d, today)) { barisMulai = i + 4; break; }
+  }
+  if (barisMulai === -1) {
+    hasil.pesan = 'tidak ada baris hari ini/mendatang — proteksi hari lampau menangani';
+    return hasil;
+  }
+
+  // BLOK HARI BERJALAN = baris-baris bertanggal SAMA dengan baris pertama
+  // jendela. Baris di blok inilah yang dilindungi per staf. Baris bertanggal
+  // MENDATANG (dibuat appendBesok jam 22:00) belum boleh disentuh staf mana
+  // pun — harinya belum tiba — jadi dikunci admin-only sampai bergeser.
+  const idxMulai = barisMulai - 4;
+  const tglBlok  = kolA[idxMulai][0];
+  let blokAkhir  = barisMulai;
+  for (let i = idxMulai + 1; i < kolA.length; i++) {
+    const d = kolA[i][0];
+    if (!(d instanceof Date) || !isSameDate(d, tglBlok)) break;
+    blokAkhir = i + 4;
+  }
+
+  const emailOwner = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+  const admin      = (CONFIG.ADMIN_EMAILS || []).map(e => String(e).trim().toLowerCase());
+
+  // Pemilik file bisa berbeda dari akun yang menjalankan script (trigger jalan
+  // atas nama pemasangnya). Keduanya kebal pencabutan.
+  let emailPemilik = '';
+  try {
+    emailPemilik = String(SpreadsheetApp.getActiveSpreadsheet().getOwner().getEmail() || '').toLowerCase();
+  } catch(e) { /* file di Shared Drive tidak punya owner tunggal */ }
+  const kebal = [emailOwner, emailPemilik];
+
+  // Isi blok hari berjalan. Diambil dari sheet, bukan dari urutan Master_Data,
+  // supaya tetap benar kalau ada staf yang ditambah/dinonaktifkan di tengah
+  // bulan dan urutan barisnya bergeser.
+  const dataBlok  = sheet
+    .getRange(barisMulai, 1, blokAkhir - barisMulai + 1, TOTAL_COL)
+    .getValues();
+  const emailBlok = dataBlok.map(r => String(r[COL_EMAIL - 1]).trim().toLowerCase());
+
+  // CATATAN: daftar editor per staf TIDAK ikut memperhitungkan status terkunci
+  // (≥ SELISIH_MENIT_LOCK menit setelah jam pulang). Pernah dicoba: mencabut
+  // staf saat terkunci lalu mengembalikannya di baris hari berikutnya memakan
+  // 4 tulis ACL per staf per hari ≈ 160 detik per staf. Untuk 2 staf masih
+  // muat, 10 staf sudah melewati batas 6 menit — persis kegagalan yang sedang
+  // kita perbaiki, cuma pindah tempat.
+  // Penguncian setelah jam pulang tetap ditegakkan SEKETIKA dan berbiaya nol
+  // oleh onEditInstalled (Triggers.js) dan _webIsLocked (WebAppServer.js).
+  // Yang dijaga proteksi di sini adalah isolasi antar staf, dan itu tidak
+  // pernah berubah sepanjang hari sehingga tidak memakan tulis ACL sama sekali.
+
+  // Baris mendatang. Kalau belum ada, proteksinya "diparkir" di satu baris
+  // kosong tepat di bawah data — memarkir jauh lebih murah (setRange, ~1 dtk)
+  // daripada menghapus lalu membuat ulang saat besok muncul (~2 menit).
+  const adaDepan     = (blokAkhir + 1) <= lastRow;
+  const depanBaris   = adaDepan ? blokAkhir + 1 : lastRow + 1;
+  const depanTinggi  = adaDepan ? (lastRow - blokAkhir) : 1;
+
+  const spec = [
+    // Seluruh baris data (4 s/d terakhir) — tidak pernah boleh disentuh staf.
+    // Sengaja mulai dari baris 4, bukan dari jendela: baris kemarin yang
+    // dilubangi proteksi hari lampau (staf belum isi jam pulang) dengan begitu
+    // tetap terkunci di A:D dan L:Q. Di baris lampau lainnya blok ini
+    // bertumpuk dengan proteksi hari lampau — aman, keduanya admin-only.
+    { desc: PROT_DESC.AD, baris: 4, tinggi: lastRow - 3,
+      kol: COL_TANGGAL, lebar: _lebarKolom(COL_TANGGAL, COL_EMAIL), editor: admin },
+    { desc: PROT_DESC.LQ, baris: 4, tinggi: lastRow - 3,
+      kol: COL_EFEKTIF, lebar: _lebarKolom(COL_EFEKTIF, COL_SUNDAY), editor: admin },
+
+    // Baris bertanggal mendatang — admin-only sampai harinya tiba
+    { desc: PROT_DESC.EK_DEPAN, baris: depanBaris, tinggi: depanTinggi,
+      kol: COL_STATUS, lebar: _lebarKolom(COL_STATUS, COL_PULANG), editor: admin },
+    { desc: PROT_DESC.RV_DEPAN, baris: depanBaris, tinggi: depanTinggi,
+      kol: COL_KETERANGAN, lebar: _lebarKolom(COL_KETERANGAN, COL_PULANG_AWAL), editor: admin },
+  ];
+
+  // Satu pasang proteksi per staf, masing-masing HANYA menutupi barisnya
+  // sendiri di blok hari berjalan. Rentangnya saling lepas — tidak ada yang
+  // bertumpuk dengan proteksi blok di atas — sehingga isolasinya tidak
+  // bergantung pada bagaimana Google memperlakukan proteksi yang beririsan.
+  //   E:K (5–11)  jam masuk/istirahat/pulang + status
+  //   R:V (18–22) keterangan, PLAN, device, catatan telat & pulang awal
+  //               (Web App menulis ke kolom-kolom ini juga — lihat
+  //                _doSubmitAbsensi_ di WebAppServer.js)
+  for (let i = 0; i < emailBlok.length; i++) {
+    const em = emailBlok[i];
+    if (!em) continue;
+    const baris  = barisMulai + i;
+    const editor = admin.concat([em]);
+    spec.push({ desc: PROT_STAF_EK + em, baris: baris, tinggi: 1,
+                kol: COL_STATUS, lebar: _lebarKolom(COL_STATUS, COL_PULANG), editor: editor });
+    spec.push({ desc: PROT_STAF_RV + em, baris: baris, tinggi: 1,
+                kol: COL_KETERANGAN, lebar: _lebarKolom(COL_KETERANGAN, COL_PULANG_AWAL), editor: editor });
+  }
+
+  for (const s of spec) {
     try {
-      protPQ.addEditor(adminEmail);
-    } catch(err) {
-      Logger.log('⚠ Gagal tambah admin P:Q ' + adminEmail + ': ' + err.message);
+      let prot = _cariProteksi(sheet, s.desc);
+
+      if (!prot) {
+        // Pembuatan baru = 2 tulis ACL ≈ 2 menit. Hormati anggaran waktu:
+        // lebih baik satu proteksi tertunda ke run berikutnya daripada seluruh
+        // eksekusi mati kena batas 6 menit dan tidak ada yang tersimpan.
+        if (Date.now() - mulai > batas) { hasil.tertunda.push(s.desc); continue; }
+
+        prot = sheet.getRange(s.baris, s.kol, s.tinggi, s.lebar).protect();
+        prot.setDescription(s.desc);
+        prot.setWarningOnly(false);
+        hasil.acl += _sinkronEditorProteksi(prot, s.editor, kebal);
+        hasil.dibuat.push(s.desc);
+        Logger.log('✓ proteksi dibuat: ' + sheet.getName() + ' — ' + s.desc);
+        continue;
+      }
+
+      // Sudah ada → cukup geser rentangnya kalau perlu (murah, bukan tulis ACL)
+      const r = prot.getRange();
+      if (r.getRow()    !== s.baris || r.getNumRows()    !== s.tinggi ||
+          r.getColumn() !== s.kol   || r.getNumColumns() !== s.lebar) {
+        prot.setRange(sheet.getRange(s.baris, s.kol, s.tinggi, s.lebar));
+        hasil.digeser.push(s.desc);
+      }
+
+      // Daftar editor ditulis ulang HANYA kalau berubah (staf masuk/keluar,
+      // admin berubah, atau baris baru terkunci). Hari biasa: nol tulis ACL.
+      //
+      // Anggaran waktu dicek lebih dulu: begitu terlampaui — artinya sudah ada
+      // tulis ACL mahal di iterasi sebelumnya — sisanya ditunda ke pemanggilan
+      // berikutnya. Menunda sinkronisasi aman karena penguncian tetap ditegakkan
+      // seketika oleh onEditInstalled dan Web App; proteksi hanya lapis kerasnya.
+      if (Date.now() - mulai > batas) {
+        hasil.tertunda.push('sinkron editor: ' + s.desc);
+      } else {
+        hasil.acl += _sinkronEditorProteksi(prot, s.editor, kebal);
+      }
+    } catch(e) {
+      hasil.tertunda.push(s.desc + ' (' + e.message + ')');
+      Logger.log('⚠ proteksi gagal di ' + sheet.getName() + ' — ' + s.desc + ': ' + e.message);
     }
   }
 
-  Logger.log('✓ Proteksi P:Q (admin only) baris ' + startRow + '–' + endRow);
+  // Proteksi milik staf yang sudah tidak punya baris di blok hari berjalan
+  // (nonaktif / pindah divisi) dibuang. Kalau dibiarkan, rentangnya tertinggal
+  // di baris lama dan bisa membuka kembali baris lampau yang mestinya terkunci
+  // proteksi konsolidasi.
+  const emailAktif = new Set(emailBlok.filter(Boolean));
+  for (const p of sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE)) {
+    const d = p.getDescription() || '';
+    let em = null;
+    if (d.indexOf(PROT_STAF_EK) === 0) em = d.slice(PROT_STAF_EK.length);
+    else if (d.indexOf(PROT_STAF_RV) === 0) em = d.slice(PROT_STAF_RV.length);
+    if (em && !emailAktif.has(em)) {
+      try { p.remove(); hasil.digeser.push('buang ' + d); } catch(e) {}
+    }
+  }
 
-  // Step 6: Proteksi A:D — kolom auto-fill (Tanggal, Hari, Nama, Email).
-  // Diisi otomatis oleh sistem; Web App tidak pernah menulis ke sini, jadi
-  // aman dikunci admin-only. Tanpa ini, staf bisa edit langsung di sheet
-  // (onEditInstalled tidak reliable untuk akun gmail beda — lihat Triggers.js).
-  const rangeAD = sheet.getRange(startRow, COL_TANGGAL, numRows, COL_EMAIL); // A:D
-  const protAD  = rangeAD.protect();
-  protAD.setDescription('Admin only — A:D auto-fill baris ' + startRow + '–' + endRow);
-  protAD.setWarningOnly(false);
-  protAD.removeEditors(protAD.getEditors());
-  protAD.addEditor(owner);
-  for (const adminEmail of CONFIG.ADMIN_EMAILS) {
+  hasil.pesan = 'baris ' + barisMulai + '–' + lastRow +
+    (hasil.dibuat.length   ? ', ' + hasil.dibuat.length   + ' dibuat'   : '') +
+    (hasil.digeser.length  ? ', ' + hasil.digeser.length  + ' digeser'  : '') +
+    ', ' + hasil.acl + ' tulis ACL' +
+    (hasil.tertunda.length ? ', ' + hasil.tertunda.length + ' TERTUNDA' : '');
+  Logger.log('proteksi ' + sheet.getName() + ': ' + hasil.pesan +
+             ' (' + Math.round((Date.now() - mulai) / 1000) + ' dtk)');
+  return hasil;
+}
+
+// ── proteksiBarisBaru — Dipanggil setelah baris baru di-append ────────
+// Nama dipertahankan supaya call site di Append.js / Rekap.js tetap terbaca,
+// tapi isinya kini delegasi ke _pastikanProteksiSheet() yang bekerja per
+// SHEET, bukan per baris. Parameter startRow/numRows tidak lagi dibutuhkan
+// karena proteksi permanen selalu menutupi seluruh jendela baris aktif.
+function proteksiBarisBaru(sheet, divisi) {
+  return _pastikanProteksiSheet(sheet, divisi);
+}
+
+// ── geserProteksiHarian — Pindahkan proteksi per staf ke baris hari baru ──
+// Dijadwalkan tiap tengah malam oleh setupTrigger(). Isinya praktis hanya
+// setRange() — tidak ada tulis ACL — jadi selesai dalam hitungan detik.
+//
+// Tanpa ini ada lubang nyata: baris untuk besok dibuat appendBesok jam 22:00
+// dan dikunci admin-only karena harinya belum tiba. Begitu lewat tengah malam
+// baris itu menjadi "hari ini", tapi proteksi per staf masih menempel di baris
+// kemarin sampai appendHariIni jalan jam 06:00. Staf shift malam yang mengisi
+// absen pukul 00:00–06:00 akan ditolak selama jeda itu.
+function geserProteksiHarian() {
+  // Trigger jalan atas nama pemasangnya (admin). Guard ini mencegah fungsi
+  // dipanggil staf dari Web App lewat google.script.run.
+  _requireAdmin();
+  const today = getToday();
+
+  for (const divisi of CONFIG.DIVISI) {
+    const sheet = getSheetAktifDivisi(divisi);
+    if (!sheet) continue;
     try {
-      protAD.addEditor(adminEmail);
-    } catch(err) {
-      Logger.log('⚠ Gagal tambah admin A:D ' + adminEmail + ': ' + err.message);
+      // URUTANNYA PENTING. Geser dulu proteksi per staf ke baris hari baru,
+      // BARU kunci baris kemarin. Kalau dibalik, proteksi konsolidasi (baris 4
+      // s/d kemarin) sesaat bertumpang tindih dengan proteksi per staf yang
+      // masih menempel di baris kemarin — dan efek irisan proteksi tidak
+      // didokumentasikan Google, jadi lebih baik tidak pernah terjadi.
+      const r = _pastikanProteksiSheet(sheet, divisi);
+
+      // Tanpa langkah ini ada lubang enam jam tiap malam: proteksi per staf
+      // dan blok A:D/L:Q sudah pindah ke baris hari baru pukul 00:05, sementara
+      // konsolidasi baru menyusul di appendHariIni pukul 06:00. Di antaranya,
+      // baris kemarin tidak ditutupi proteksi apa pun dan bisa diubah oleh
+      // siapa saja yang punya akses editor ke file.
+      const hapus = _bersihkanProteksiLama(sheet, today);
+
+      Logger.log('geserProteksiHarian ' + divisi + ': ' + r.pesan +
+                 (hapus ? ' | ' + hapus + ' proteksi lampau dikonsolidasi' : ''));
+    } catch(e) {
+      Logger.log('⚠ geserProteksiHarian gagal di ' + divisi + ': ' + e.message);
     }
   }
-  Logger.log('✓ Proteksi A:D (admin only) baris ' + startRow + '–' + endRow);
+}
 
-  Logger.log(divisi + ': proteksi selesai — ' + berhasil + ' orang');
+// ── perbaikiProteksiSheet — Migrasi + tambal proteksi semua sheet divisi ──
+// Menu manual. Tiga tugas, semuanya idempoten:
+//   1. Buang proteksi gaya lama (per staf per hari) yang kalau dibiarkan akan
+//      tumpang tindih dengan proteksi permanen dan justru mengunci staf.
+//   2. Pasang / geser proteksi permanen di tiap sheet divisi: 4 blok +
+//      2 proteksi per staf aktif.
+//   3. Laporkan apa yang masih tertunda.
+//
+// Jalankan berulang sampai laporannya bersih. Pembuatan proteksi baru memakan
+// ~2 menit masing-masing, jadi satu kali jalan mungkin belum menuntaskan semua
+// sheet — itu normal dan bukan error.
+function perbaikiProteksiSheet() {
+  _requireAdmin();
+  let ui;
+  try { ui = SpreadsheetApp.getUi(); } catch(e) { return; }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { ui.alert('⚠ Sistem sedang sibuk. Coba lagi.'); return; }
+
+  try {
+    const ss    = SpreadsheetApp.getActiveSpreadsheet();
+    const mulai = Date.now();
+    const BATAS = 240000; // 4 menit, sisakan ruang untuk dialog hasil
+    const baris = [];
+
+    for (const divisi of CONFIG.DIVISI) {
+      const sheets = ss.getSheets().filter(s => {
+        const n = s.getName();
+        return (n === divisi || n.startsWith(divisi + '_')) && _isSheetAbsensi(s);
+      });
+
+      for (const sheet of sheets) {
+        if (Date.now() - mulai > BATAS) {
+          baris.push('⏸ ' + sheet.getName() + ': ditunda — anggaran waktu habis');
+          continue;
+        }
+
+        // 1. Buang proteksi gaya lama
+        let dibuang = 0;
+        try {
+          for (const p of sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE)) {
+            if (_isProteksiGayaLama(p.getDescription() || '')) { p.remove(); dibuang++; }
+          }
+        } catch(e) {
+          baris.push('⚠ ' + sheet.getName() + ': gagal buang proteksi lama — ' + e.message);
+        }
+
+        // 2. Pasang / geser proteksi permanen
+        const sisa = Math.max(0, BATAS - (Date.now() - mulai));
+        const r    = _pastikanProteksiSheet(sheet, divisi, sisa);
+
+        baris.push((r.tertunda.length ? '⏸ ' : '✓ ') + sheet.getName() + ': ' +
+                   (dibuang ? dibuang + ' proteksi lama dibuang, ' : '') + r.pesan);
+      }
+    }
+
+    const adaTertunda = baris.some(b => b.startsWith('⏸'));
+    ui.alert(
+      (adaTertunda ? '⏸ Sebagian selesai — jalankan lagi' : '✅ Proteksi rapi'),
+      baris.join('\n') +
+      (adaTertunda
+        ? '\n\nPembuatan proteksi baru memakan ~2 menit masing-masing.\n' +
+          'Jalankan menu ini lagi untuk melanjutkan sisanya.'
+        : ''),
+      ui.ButtonSet.OK
+    );
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 // ── perbaruiEditorAdmin — Tambahkan admin baru ke semua proteksi ──────
@@ -385,18 +836,8 @@ function perbaruiEditorAdmin() {
     }
   }
 
-  // Perbarui juga editor spreadsheet Settings eksternal
-  try {
-    if (CONFIG.SETTINGS_SPREADSHEET_ID) {
-      const settingSS = SpreadsheetApp.openById(CONFIG.SETTINGS_SPREADSHEET_ID);
-      for (const adminEmail of CONFIG.ADMIN_EMAILS) {
-        try { settingSS.addEditor(adminEmail); } catch(e) {}
-      }
-    }
-  } catch(e) {}
-
   // Re-apply proteksi Master_Data — ini adalah SHEET protection (bukan RANGE),
-  // jadi tidak ter-cover loop di atas. Tanpa baris ini, admin baru di Settings
+  // jadi tidak ter-cover loop di atas. Tanpa baris ini, admin baru di Config.js
   // tidak akan bisa edit Master_Data sampai setupAwal dijalankan ulang.
   try { setupProteksiMaster(); } catch(e) { Logger.log('⚠ Master_Data: ' + e.message); }
 
@@ -408,139 +849,4 @@ function perbaruiEditorAdmin() {
     '\nSemua admin di CONFIG.ADMIN_EMAILS sudah ditambahkan.';
   Logger.log(msg);
   try { SpreadsheetApp.getUi().alert(msg); } catch(e) {}
-}
-
-// ── bukaSettings — Buka spreadsheet Settings di tab baru ─────────────
-function bukaSettings() {
-  _requireAdmin();
-  if (!CONFIG.SETTINGS_SPREADSHEET_ID) {
-    try {
-      SpreadsheetApp.getUi().alert(
-        '⚠ Settings belum dikonfigurasi.\n\n' +
-        'Minta Owner untuk menjalankan:\n' +
-        '🔑 Owner → Inisialisasi Settings\n\n' +
-        'Lalu copy Spreadsheet ID ke Config.js dan deploy ulang.'
-      );
-    } catch(e) {}
-    return;
-  }
-  try {
-    const url = SpreadsheetApp.openById(CONFIG.SETTINGS_SPREADSHEET_ID).getUrl();
-    SpreadsheetApp.getUi().showModelessDialog(
-      HtmlService.createHtmlOutput(
-        '<p style="font-family:sans-serif;font-size:14px">Klik link di bawah untuk membuka Settings:</p>' +
-        '<a href="' + url + '" target="_blank" style="font-size:14px">' + url + '</a>'
-      ).setWidth(520).setHeight(80),
-      '⚙️ Buka Settings'
-    );
-  } catch(e) {
-    try { SpreadsheetApp.getUi().alert('❌ Gagal membuka Settings: ' + e.message); } catch(err) {}
-  }
-}
-
-// ── setupSettings — Buat spreadsheet Settings terpusat ────────────────
-// Dijalankan SEKALI oleh Owner dari menu 🔑 Owner → Inisialisasi Settings.
-// Membuat Google Spreadsheet baru yang terpisah dari spreadsheet divisi.
-// Satu file Settings digunakan bersama oleh semua divisi.
-//
-// Setelah selesai: copy Spreadsheet ID yang tampil → paste ke Config.js
-// → jalankan deploy.sh agar semua divisi membaca dari file yang sama.
-function setupSettings() {
-  const owner = Session.getEffectiveUser();
-
-  // Buat spreadsheet baru
-  const newSS  = SpreadsheetApp.create(CONFIG.NAMA_INSTANSI + ' — Settings');
-  const sheet  = newSS.getActiveSheet();
-  sheet.setName('Settings');
-  sheet.setTabColor('#0F6E56');
-  sheet.setHiddenGridlines(true);
-
-  // Baris 1: Header
-  sheet.getRange(1, 1, 1, 3)
-    .setValues([['KEY', 'VALUE', 'KETERANGAN']])
-    .setBackground('#0F6E56').setFontColor('#FFFFFF')
-    .setFontWeight('bold').setFontSize(10)
-    .setHorizontalAlignment('center');
-  sheet.setRowHeight(1, 28);
-
-  // Baris 2–5: Data setting operasional
-  const rows = [
-    [
-      'ADMIN_EMAILS',
-      CONFIG.ADMIN_EMAILS.join(', '),
-      'Email admin/HRD — pisahkan dengan koma'
-    ],
-    [
-      'JAM_REMINDER',
-      CONFIG.JAM_REMINDER,
-      'Jam reminder (format 24 jam, contoh: 17 = pukul 17:00)'
-    ],
-    [
-      'SELISIH_MENIT_LOCK',
-      CONFIG.SELISIH_MENIT_LOCK,
-      'Menit setelah jam pulang diisi hingga baris dikunci (contoh: 30)'
-    ],
-    [
-      'PLAN_JAM',
-      CONFIG.PLAN_JAM.join(', '),
-      'Pilihan shift — pisahkan dengan koma (contoh: 08:00 - 17:00, 09:00 - 18:00)'
-    ],
-  ];
-
-  sheet.getRange(2, 1, rows.length, 3).setValues(rows);
-
-  // Format kolom KEY
-  sheet.getRange(2, 1, rows.length, 1)
-    .setBackground('#f0f2f5').setFontWeight('bold').setFontColor('#555');
-
-  // Format kolom VALUE — ini yang diedit admin
-  sheet.getRange(2, 2, rows.length, 1)
-    .setBackground('#ffffff').setFontColor('#1a1a1a').setFontSize(11);
-
-  // Format kolom KETERANGAN
-  sheet.getRange(2, 3, rows.length, 1)
-    .setBackground('#fafafa').setFontColor('#999').setFontSize(10)
-    .setFontStyle('italic');
-
-  sheet.setColumnWidth(1, 170);
-  sheet.setColumnWidth(2, 320);
-  sheet.setColumnWidth(3, 400);
-  sheet.setRowHeights(2, rows.length, 32);
-  sheet.setFrozenRows(1);
-
-  // Proteksi kolom KEY dan KETERANGAN — hanya VALUE yang boleh diedit
-  const protKey = sheet.getRange(1, 1, rows.length + 1, 1).protect();
-  protKey.setDescription('KEY — jangan diubah');
-  protKey.setWarningOnly(false);
-  protKey.removeEditors(protKey.getEditors());
-  protKey.addEditor(owner);
-
-  const protKet = sheet.getRange(1, 3, rows.length + 1, 1).protect();
-  protKet.setDescription('KETERANGAN — read only');
-  protKet.setWarningOnly(false);
-  protKet.removeEditors(protKet.getEditors());
-  protKet.addEditor(owner);
-
-  // Tambah semua admin sebagai editor spreadsheet Settings
-  for (const adminEmail of CONFIG.ADMIN_EMAILS) {
-    try { newSS.addEditor(adminEmail); } catch(e) {}
-  }
-
-  const id  = newSS.getId();
-  const url = newSS.getUrl();
-
-  Logger.log('✓ Settings spreadsheet dibuat. ID: ' + id);
-  try {
-    SpreadsheetApp.getUi().alert(
-      '✅ Settings spreadsheet berhasil dibuat!\n\n' +
-      '━━━ SPREADSHEET ID (copy ini) ━━━\n' +
-      id + '\n' +
-      '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n' +
-      'Langkah selanjutnya:\n' +
-      '1. Copy ID di atas\n' +
-      '2. Buka Config.js → paste ke SETTINGS_SPREADSHEET_ID\n' +
-      '3. Jalankan: bash deploy.sh\n\n' +
-      'Setelah itu admin bisa edit settings langsung dari:\n' + url
-    );
-  } catch(e) {}
 }

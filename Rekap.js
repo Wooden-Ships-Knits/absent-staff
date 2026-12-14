@@ -19,6 +19,7 @@
 // Baca semua sheet divisi aktif, akumulasi jam per karyawan,
 // tulis ke sheet "Rekap_Absensi"
 function buatSheetRekap() {
+  _requireAdmin();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const rekapSheetName = 'Rekap_Absensi';
   let rekapSheet = ss.getSheetByName(rekapSheetName);
@@ -56,11 +57,11 @@ function buatSheetRekap() {
 
   // Isi nama + divisi dari Master_Data
   const masterSheet = ss.getSheetByName(CONFIG.SHEET_MASTER);
-  const masterData  = masterSheet.getRange('A4:D200').getValues();
+  const masterData  = masterSheet.getRange(MASTER_RANGE).getValues();
   const employeeDivisionMap = {};
   masterData.forEach(row => {
-    const division = String(row[0]).trim();
-    const name     = String(row[1]).trim();
+    const division = String(row[MCOL_DIVISI]).trim();
+    const name     = String(row[MCOL_NAMA]).trim();
     if (division && name) employeeDivisionMap[name] = division;
   });
 
@@ -148,6 +149,7 @@ function buatSheetRekap() {
 // HRD input bulan + divisi via prompt, lalu buat sheet dengan semua hari
 // dan semua staf untuk bulan tersebut
 function generateFullMonth() {
+  _requireAdmin();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const ui = SpreadsheetApp.getUi();
 
@@ -219,14 +221,15 @@ function generateFullMonth() {
   const master = ss.getSheetByName(CONFIG.SHEET_MASTER);
   if (!master) { ui.alert('❌ Sheet Master_Data tidak ditemukan.'); return; }
 
-  const masterData = master.getRange('A4:D200').getValues()
-    .filter(r => r[0] !== '' && r[1] !== '' && String(r[3]).trim().toUpperCase() === 'TRUE');
+  const masterData = master.getRange(MASTER_RANGE).getValues()
+    .filter(r => r[MCOL_DIVISI] !== '' && r[MCOL_NAMA] !== '' &&
+                 String(r[MCOL_AKTIF]).trim().toUpperCase() === 'TRUE');
 
   const stafPerDivisi = {};
   for (const k of masterData) {
-    const div = String(k[0]).trim().toUpperCase();
+    const div = String(k[MCOL_DIVISI]).trim().toUpperCase();
     if (!stafPerDivisi[div]) stafPerDivisi[div] = [];
-    stafPerDivisi[div].push({ nama: String(k[1]).trim(), email: String(k[2]).trim() });
+    stafPerDivisi[div].push({ nama: String(k[MCOL_NAMA]).trim(), email: String(k[MCOL_EMAIL]).trim() });
   }
 
   // Step 6: Generate sheet per divisi
@@ -244,70 +247,9 @@ function generateFullMonth() {
     const sheetLama = ss.getSheetByName(namaSheet);
     if (sheetLama) ss.deleteSheet(sheetLama);
     const sheet = ss.insertSheet(namaSheet);
-    sheet.setTabColor('#1D9E75');
-    sheet.setHiddenGridlines(true);
-
-    // Baris 1: Judul
-    sheet.getRange(1, 1, 1, TOTAL_COL).merge()
-      .setValue('ABSENSI ' + divisi + ' — ' + labelBulan)
-      .setBackground('#0F6E56').setFontColor('#FFFFFF')
-      .setFontSize(12).setFontWeight('bold')
-      .setHorizontalAlignment('center').setVerticalAlignment('middle');
-    sheet.setRowHeight(1, 28);
-
-    // Baris 2: Legenda
-    const legends = [
-      [1,  4, 'ABU = sudah lewat',   '#F1EFE8', '#5F5E5A'],
-      [5,  4, 'PUTIH = bisa diedit', '#FFFFFF',  '#2C2C2A'],
-      [9,  4, 'UNGU = formula auto', '#EEEDFE',  '#534AB7'],
-      [13, 10, 'KUNING = hari ini',   '#FFF9C4',  '#633806'],
-    ];
-    for (const [startCol, span, text, bg, fg] of legends) {
-      sheet.getRange(2, startCol, 1, span).merge()
-        .setValue(text).setBackground(bg).setFontColor(fg)
-        .setFontSize(9).setFontWeight('bold').setHorizontalAlignment('center')
-        .setBorder(true,true,true,true,false,false,'#B0D9C8',SpreadsheetApp.BorderStyle.SOLID);
-    }
-    sheet.setRowHeight(2, 16);
-
-    // Baris 3: Header
-    const headers = [
-      ['Tanggal',                           '#1D9E75', '#FFFFFF'],
-      ['Hari',                              '#1D9E75', '#FFFFFF'],
-      ['Nama',                              '#1D9E75', '#FFFFFF'],
-      ['Email',                             '#1D9E75', '#FFFFFF'],
-      ['Status ▾',                          '#E1F5EE', '#085041'],
-      ['Masuk',                             '#E1F5EE', '#085041'],
-      ['Ist. Pertama\nMulai',               '#E1F5EE', '#085041'],
-      ['Ist. Pertama\nSelesai',             '#E1F5EE', '#085041'],
-      ['Ist. Kedua\nMulai',                 '#E1F5EE', '#085041'],
-      ['Ist. Kedua\nSelesai',               '#E1F5EE', '#085041'],
-      ['Pulang',                            '#E1F5EE', '#085041'],
-      ['Jam Efektif 🔒',                    '#1D9E75', '#FFFFFF'],
-      ['Regular Hours',                     '#E1F5EE', '#085041'],
-      ['OT 1',                              '#E1F5EE', '#085041'],
-      ['OT 2',                              '#E1F5EE', '#085041'],
-      ['NOTE',                              '#E1F5EE', '#085041'],
-      ['SUNDAY/RED DAY\nFILL: DOUBLE/SWAP', '#E1F5EE', '#085041'],
-      ['KETERANGAN\nTIDAK HADIR',           '#E1F5EE', '#085041'],
-      ['PLAN',                              '#1D9E75', '#FFFFFF'],
-      ['UPC / PC\nSTATUS',                  '#E1F5EE', '#085041'],
-      ['CATATAN\nTELAT',                    '#FFF3E0', '#E65100'],
-      ['CATATAN\nPULANG AWAL',              '#FFF3E0', '#E65100'],
-    ];
-    for (let col = 0; col < headers.length; col++) {
-      const [text, bg, fg] = headers[col];
-      sheet.getRange(3, col + 1)
-        .setValue(text).setBackground(bg).setFontColor(fg)
-        .setFontWeight('bold').setFontSize(9)
-        .setHorizontalAlignment('center').setVerticalAlignment('middle')
-        .setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP)
-        .setBorder(true,true,true,true,false,false,'#B0D9C8',SpreadsheetApp.BorderStyle.SOLID);
-    }
-    sheet.setRowHeight(3, 44);
-    const colWidths = [90,80,130,180,70,70,90,90,90,90,70,100,60,60,60,120,140,180,120,200,180,180];
-    colWidths.forEach((w, i) => sheet.setColumnWidth(i + 1, w));
-    sheet.setFrozenRows(3);
+    // Baris 1–3 (judul, legenda, header, lebar kolom) — sama persis dengan
+    // sheet yang dibuat buatSheetBulanBaru. Lihat Setup.js.
+    _tulisStrukturSheetAbsensi(sheet, divisi, tglRef);
 
     // Siapkan semua baris data
     const allRows = [];
@@ -315,18 +257,13 @@ function generateFullMonth() {
       const hariNorm = new Date(hari.getFullYear(), hari.getMonth(), hari.getDate(), 12, 0, 0);
       const namaHari = Utilities.formatDate(hariNorm, CONFIG.TIMEZONE, 'EEEE');
       for (const s of staf) {
-        allRows.push([hariNorm, namaHari, s.nama, s.email,
-          '','','','','','','',  // E–K: staf
-          '','','','',           // L–O: formula
-          '','',                 // P–Q: admin
-          '', '', '',            // R: Keterangan, S: Plan, T: Device
-          '', '']);              // U: Catatan Telat, V: Catatan Pulang Awal
+        allRows.push(_barisAbsensiKosong(hariNorm, namaHari, s.nama, s.email));
       }
     }
 
     const startRow = 4;
     sheet.getRange(startRow, 1, allRows.length, TOTAL_COL).setValues(allRows);
-    sheet.getRange(startRow, 1, allRows.length, 1).setNumberFormat('DD/MM/YYYY');
+    sheet.getRange(startRow, COL_TANGGAL, allRows.length, 1).setNumberFormat('DD/MM/YYYY');
 
     // Warna per baris
     for (let idx = 0; idx < allRows.length; idx++) {
@@ -354,14 +291,20 @@ function generateFullMonth() {
       } else {
         bgLocked = '#F1EFE8'; bgEdit = '#FFFFFF'; bgFormula = '#EEEDFE';
       }
-      sheet.getRange(r, 1,  1, 4).setBackground(bgLocked).setFontColor('#5F5E5A');
-      sheet.getRange(r, 5,  1, 7).setBackground(bgEdit).setFontColor('#2C2C2A');
-      sheet.getRange(r, 12, 1, 1).setBackground(bgFormula).setFontColor('#534AB7').setFontWeight('bold');
-      sheet.getRange(r, 13, 1, 3).setBackground(bgFormula).setFontColor('#534AB7').setFontWeight('bold');
-      sheet.getRange(r, 16, 1, 3).setBackground(bgEdit).setFontColor('#2C2C2A');             // P:R
+      sheet.getRange(r, COL_TANGGAL,     1, _lebarKolom(COL_TANGGAL, COL_EMAIL))
+        .setBackground(bgLocked).setFontColor('#5F5E5A');                                   // A:D
+      sheet.getRange(r, COL_STATUS,      1, _lebarKolom(COL_STATUS, COL_PULANG))
+        .setBackground(bgEdit).setFontColor('#2C2C2A');                                     // E:K
+      sheet.getRange(r, COL_EFEKTIF,     1, 1)
+        .setBackground(bgFormula).setFontColor('#534AB7').setFontWeight('bold');            // L
+      sheet.getRange(r, COL_REGULAR_JAM, 1, _lebarKolom(COL_REGULAR_JAM, COL_OT2))
+        .setBackground(bgFormula).setFontColor('#534AB7').setFontWeight('bold');            // M:O
+      sheet.getRange(r, COL_NOTE,        1, _lebarKolom(COL_NOTE, COL_KETERANGAN))
+        .setBackground(bgEdit).setFontColor('#2C2C2A');                                     // P:R
       sheet.getRange(r, COL_PLAN,   1, 1).setBackground(bgEdit).setFontColor('#085041').setFontWeight('bold'); // S
       sheet.getRange(r, COL_DEVICE, 1, 1).setBackground(bgEdit).setFontColor('#2C2C2A');    // T
-      sheet.getRange(r, COL_TELAT,  1, 2).setBackground(bgEdit).setFontColor('#E65100');    // U:V
+      sheet.getRange(r, COL_TELAT,  1, _lebarKolom(COL_TELAT, COL_PULANG_AWAL))
+        .setBackground(bgEdit).setFontColor('#E65100');                                     // U:V
     }
 
     sheet.getRange(startRow, 1, allRows.length, TOTAL_COL)
@@ -377,13 +320,9 @@ function generateFullMonth() {
 
     setupValidasiBaris(sheet, startRow, allRows.length);
 
-    const headerProt = sheet.getRange(1, 1, 3, TOTAL_COL).protect();
-    headerProt.setDescription('Header — hanya owner yang bisa edit');
-    headerProt.setWarningOnly(false);
-    headerProt.removeEditors(headerProt.getEditors());
-    headerProt.addEditor(Session.getEffectiveUser());
+    _proteksiHeaderAbsensi(sheet);
 
-    proteksiBarisBaru(sheet, divisi, startRow, allRows.length);
+    proteksiBarisBaru(sheet, divisi);
     groupByToday(sheet);
 
     hasil.push('✓ ' + namaSheet + ' — ' + staf.length + ' staf × ' +
@@ -405,6 +344,7 @@ function generateFullMonth() {
 // Bisa dipanggil dari menu (UI) atau dari editor/trigger (tanpa UI).
 // Jika dipanggil tanpa UI, gunakan hitungRekapAuto(namaSumber, namaHasil).
 function hitungRekap(namaSumber, namaHasil) {
+  _requireAdmin();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
 
   // Deteksi apakah bisa pakai UI
@@ -489,11 +429,11 @@ function hitungRekap(namaSumber, namaHasil) {
   rekapSheet.setFrozenRows(1);
 
   const masterSheet = ss.getSheetByName(CONFIG.SHEET_MASTER);
-  const masterData  = masterSheet.getRange('A4:D200').getValues();
+  const masterData  = masterSheet.getRange(MASTER_RANGE).getValues();
   const divisiMap   = {};
   masterData.forEach(row => {
-    const div  = String(row[0]).trim();
-    const nama = String(row[1]).trim();
+    const div  = String(row[MCOL_DIVISI]).trim();
+    const nama = String(row[MCOL_NAMA]).trim();
     if (div && nama) divisiMap[nama] = div;
   });
 
@@ -648,13 +588,13 @@ function generateTemplateRekap() {
 
   const dataSumber  = sheetSumber.getDataRange().getValues();
   const masterSheet = ss.getSheetByName(CONFIG.SHEET_MASTER);
-  const masterData  = masterSheet.getRange('A4:D200').getValues()
-    .filter(r => r[0] !== '' && r[1] !== '');
+  const masterData  = masterSheet.getRange(MASTER_RANGE).getValues()
+    .filter(r => r[MCOL_DIVISI] !== '' && r[MCOL_NAMA] !== '');
 
   const divisiMap = {};
   masterData.forEach(r => {
-    const div  = String(r[0]).trim();
-    const nama = String(r[1]).trim();
+    const div  = String(r[MCOL_DIVISI]).trim();
+    const nama = String(r[MCOL_NAMA]).trim();
     if (div && nama) divisiMap[nama] = div;
   });
 
@@ -708,6 +648,17 @@ function generateTemplateRekap() {
     rekapSheet.setFrozenColumns(2);
 
     const ref = "'" + namaSumber + "'";
+    // Referensi kolom sheet sumber, diturunkan dari COL_* (Config.js).
+    // Contoh: kRegular = "'IF - WEB_Nov_2026'!M:M"
+    const kol      = c => ref + '!' + columnToLetter(c) + ':' + columnToLetter(c);
+    const kHari    = kol(COL_HARI);
+    const kNama    = kol(COL_NAMA);
+    const kEfektif = kol(COL_EFEKTIF);
+    const kRegular = kol(COL_REGULAR_JAM);
+    const kOt1     = kol(COL_OT1);
+    const kOt2     = kol(COL_OT2);
+    const kNote    = kol(COL_NOTE);
+    const kSunday  = kol(COL_SUNDAY);
 
     for (let idx = 0; idx < daftarNama.length; idx++) {
       const nama = daftarNama[idx];
@@ -718,84 +669,84 @@ function generateTemplateRekap() {
       rekapSheet.getRange(row, 2).setValue(divisi);
 
       rekapSheet.getRange(row, 3).setFormula(
-        `=SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!B:B,"<>Sunday")` +
-        `+SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!Q:Q,"SWAP")` +
-        `+SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!Q:Q,"HALF DAY SUNDAY")` +
-        `-SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!P:P,"RED DAY DOUBLE")`
+        `=SUMIFS(${kRegular},${kNama},${n},${kHari},"<>Sunday")` +
+        `+SUMIFS(${kRegular},${kNama},${n},${kSunday},"SWAP")` +
+        `+SUMIFS(${kRegular},${kNama},${n},${kSunday},"HALF DAY SUNDAY")` +
+        `-SUMIFS(${kRegular},${kNama},${n},${kNote},"RED DAY DOUBLE")`
       );
       rekapSheet.getRange(row, 4).setFormula(
-        `=SUMIFS(${ref}!N:N,${ref}!C:C,${n})` +
-        `-SUMIFS(${ref}!N:N,${ref}!C:C,${n},${ref}!B:B,"Sunday")` +
-        `-SUMIFS(${ref}!N:N,${ref}!C:C,${n},${ref}!P:P,"RED DAY DOUBLE")` +
-        `+SUMIFS(${ref}!N:N,${ref}!C:C,${n},${ref}!Q:Q,"SWAP")`
+        `=SUMIFS(${kOt1},${kNama},${n})` +
+        `-SUMIFS(${kOt1},${kNama},${n},${kHari},"Sunday")` +
+        `-SUMIFS(${kOt1},${kNama},${n},${kNote},"RED DAY DOUBLE")` +
+        `+SUMIFS(${kOt1},${kNama},${n},${kSunday},"SWAP")`
       );
 
       const otAfter =
-        `(SUMIFS(${ref}!O:O,${ref}!C:C,${n})` +
-        `-SUMIFS(${ref}!O:O,${ref}!C:C,${n},${ref}!B:B,"Sunday")` +
-        `-SUMIFS(${ref}!O:O,${ref}!C:C,${n},${ref}!P:P,"RED DAY DOUBLE")` +
-        `+SUMIFS(${ref}!O:O,${ref}!C:C,${n},${ref}!Q:Q,"SWAP"))`;
+        `(SUMIFS(${kOt2},${kNama},${n})` +
+        `-SUMIFS(${kOt2},${kNama},${n},${kHari},"Sunday")` +
+        `-SUMIFS(${kOt2},${kNama},${n},${kNote},"RED DAY DOUBLE")` +
+        `+SUMIFS(${kOt2},${kNama},${n},${kSunday},"SWAP"))`;
       const ot1 =
-        `(SUMIFS(${ref}!N:N,${ref}!C:C,${n})` +
-        `-SUMIFS(${ref}!N:N,${ref}!C:C,${n},${ref}!B:B,"Sunday")` +
-        `-SUMIFS(${ref}!N:N,${ref}!C:C,${n},${ref}!P:P,"RED DAY DOUBLE")` +
-        `+SUMIFS(${ref}!N:N,${ref}!C:C,${n},${ref}!Q:Q,"SWAP"))`;
+        `(SUMIFS(${kOt1},${kNama},${n})` +
+        `-SUMIFS(${kOt1},${kNama},${n},${kHari},"Sunday")` +
+        `-SUMIFS(${kOt1},${kNama},${n},${kNote},"RED DAY DOUBLE")` +
+        `+SUMIFS(${kOt1},${kNama},${n},${kSunday},"SWAP"))`;
       const bonusOtFormula = `MAX(0,${ot1}+${otAfter}-${MAX_OT_FRACTION})`;
 
       rekapSheet.getRange(row, 5).setFormula(`=${otAfter}-${bonusOtFormula}`);
       rekapSheet.getRange(row, 6).setFormula(`=${bonusOtFormula}`);
       rekapSheet.getRange(row, 7).setFormula(
-        `=SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!B:B,"Sunday",${ref}!Q:Q,"DOUBLE")`
+        `=SUMIFS(${kRegular},${kNama},${n},${kHari},"Sunday",${kSunday},"DOUBLE")`
       );
       rekapSheet.getRange(row, 8).setFormula(
-        `=SUMIFS(${ref}!N:N,${ref}!C:C,${n},${ref}!B:B,"Sunday",${ref}!Q:Q,"DOUBLE")`
+        `=SUMIFS(${kOt1},${kNama},${n},${kHari},"Sunday",${kSunday},"DOUBLE")`
       );
       rekapSheet.getRange(row, 9).setFormula(
-        `=SUMIFS(${ref}!O:O,${ref}!C:C,${n},${ref}!B:B,"Sunday",${ref}!Q:Q,"DOUBLE")`
+        `=SUMIFS(${kOt2},${kNama},${n},${kHari},"Sunday",${kSunday},"DOUBLE")`
       );
       rekapSheet.getRange(row, 10).setFormula(
-        `=SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!B:B,"<>Sunday")` +
-        `-SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!B:B,"<>Sunday",${ref}!P:P,"VACATION PAID")` +
-        `-SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!B:B,"<>Sunday",${ref}!P:P,"FLEX DAY")` +
-        `-SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!B:B,"<>Sunday",${ref}!P:P,"ADDITIONAL PAID")` +
-        `-SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!B:B,"<>Sunday",${ref}!P:P,"MATERNITY LEAVE")` +
-        `-SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!B:B,"<>Sunday",${ref}!P:P,"RED DAY")` +
-        `-SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!B:B,"<>Sunday",${ref}!P:P,"SICK PAID")` +
-        `-SUMIFS(${ref}!M:M,${ref}!C:C,${n},${ref}!B:B,"<>Sunday",${ref}!P:P,"SICK UNPAID")`
+        `=SUMIFS(${kRegular},${kNama},${n},${kHari},"<>Sunday")` +
+        `-SUMIFS(${kRegular},${kNama},${n},${kHari},"<>Sunday",${kNote},"VACATION PAID")` +
+        `-SUMIFS(${kRegular},${kNama},${n},${kHari},"<>Sunday",${kNote},"FLEX DAY")` +
+        `-SUMIFS(${kRegular},${kNama},${n},${kHari},"<>Sunday",${kNote},"ADDITIONAL PAID")` +
+        `-SUMIFS(${kRegular},${kNama},${n},${kHari},"<>Sunday",${kNote},"MATERNITY LEAVE")` +
+        `-SUMIFS(${kRegular},${kNama},${n},${kHari},"<>Sunday",${kNote},"RED DAY")` +
+        `-SUMIFS(${kRegular},${kNama},${n},${kHari},"<>Sunday",${kNote},"SICK PAID")` +
+        `-SUMIFS(${kRegular},${kNama},${n},${kHari},"<>Sunday",${kNote},"SICK UNPAID")`
       );
       rekapSheet.getRange(row, 11).setFormula(
-        `=COUNTIFS(${ref}!C:C,${n},${ref}!B:B,"<>Sunday")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"SWAP")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"DOUBLE")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"HALF DAY SUNDAY")` +
-        `-COUNTIFS(${ref}!C:C,${n},${ref}!P:P,"SICK UNPAID")` +
-        `-COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"SICK UNPAID")` +
-        `-COUNTIFS(${ref}!C:C,${n},${ref}!P:P,"DAY OFF UNPAID")` +
-        `-COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"DAY OFF UNPAID")` +
-        `-COUNTIFS(${ref}!C:C,${n},${ref}!P:P,"HALF DAY")` +
-        `-COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"HALF DAY")` +
-        `-COUNTIFS(${ref}!C:C,${n},${ref}!P:P,"RED DAY DOUBLE")` +
-        `-COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"RED DAY DOUBLE")`
+        `=COUNTIFS(${kNama},${n},${kHari},"<>Sunday")` +
+        `+COUNTIFS(${kNama},${n},${kSunday},"SWAP")` +
+        `+COUNTIFS(${kNama},${n},${kSunday},"DOUBLE")` +
+        `+COUNTIFS(${kNama},${n},${kSunday},"HALF DAY SUNDAY")` +
+        `-COUNTIFS(${kNama},${n},${kNote},"SICK UNPAID")` +
+        `-COUNTIFS(${kNama},${n},${kSunday},"SICK UNPAID")` +
+        `-COUNTIFS(${kNama},${n},${kNote},"DAY OFF UNPAID")` +
+        `-COUNTIFS(${kNama},${n},${kSunday},"DAY OFF UNPAID")` +
+        `-COUNTIFS(${kNama},${n},${kNote},"HALF DAY")` +
+        `-COUNTIFS(${kNama},${n},${kSunday},"HALF DAY")` +
+        `-COUNTIFS(${kNama},${n},${kNote},"RED DAY DOUBLE")` +
+        `-COUNTIFS(${kNama},${n},${kSunday},"RED DAY DOUBLE")`
       );
       rekapSheet.getRange(row, 12).setFormula(
-        `=COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"DOUBLE")`
+        `=COUNTIFS(${kNama},${n},${kSunday},"DOUBLE")`
       );
       rekapSheet.getRange(row, 13).setFormula(
-        `=COUNTIFS(${ref}!C:C,${n},${ref}!L:L,">"&${OT_MEAL_FRACTION})`
+        `=COUNTIFS(${kNama},${n},${kEfektif},">"&${OT_MEAL_FRACTION})`
       );
       rekapSheet.getRange(row, 14).setFormula(
-        `=COUNTIFS(${ref}!C:C,${n},${ref}!P:P,"SICK PAID")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!P:P,"VACATION PAID")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!P:P,"FLEX DAY")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!P:P,"ADDITIONAL PAID")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!P:P,"RED DAY")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!P:P,"MATERNITY LEAVE")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"SICK PAID")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"VACATION PAID")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"FLEX DAY")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"ADDITIONAL PAID")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"RED DAY")` +
-        `+COUNTIFS(${ref}!C:C,${n},${ref}!Q:Q,"MATERNITY LEAVE")`
+        `=COUNTIFS(${kNama},${n},${kNote},"SICK PAID")` +
+        `+COUNTIFS(${kNama},${n},${kNote},"VACATION PAID")` +
+        `+COUNTIFS(${kNama},${n},${kNote},"FLEX DAY")` +
+        `+COUNTIFS(${kNama},${n},${kNote},"ADDITIONAL PAID")` +
+        `+COUNTIFS(${kNama},${n},${kNote},"RED DAY")` +
+        `+COUNTIFS(${kNama},${n},${kNote},"MATERNITY LEAVE")` +
+        `+COUNTIFS(${kNama},${n},${kSunday},"SICK PAID")` +
+        `+COUNTIFS(${kNama},${n},${kSunday},"VACATION PAID")` +
+        `+COUNTIFS(${kNama},${n},${kSunday},"FLEX DAY")` +
+        `+COUNTIFS(${kNama},${n},${kSunday},"ADDITIONAL PAID")` +
+        `+COUNTIFS(${kNama},${n},${kSunday},"RED DAY")` +
+        `+COUNTIFS(${kNama},${n},${kSunday},"MATERNITY LEAVE")`
       );
 
       const bg = idx % 2 === 0 ? '#F7FDFB' : '#FFFFFF';
@@ -825,6 +776,9 @@ function generateTemplateRekap() {
       .setFontWeight('bold').setHorizontalAlignment('center');
     rekapSheet.getRange(1, 1, totalRow, headers.length)
       .setBorder(true,true,true,true,true,true,'#B0D9C8',SpreadsheetApp.BorderStyle.SOLID);
+
+    // Kunci sheet — hanya admin yang boleh edit
+    _proteksiSheetAdminOnly(rekapSheet);
 
     hasil.push('✓ ' + namaSheetRekap + ' — ' + daftarNama.length + ' karyawan');
     Logger.log('generateTemplateRekap selesai: ' + namaSheetRekap);
@@ -913,19 +867,23 @@ function buatSheetRentang() {
   const qEnd   = Utilities.formatDate(endDate,   CONFIG.TIMEZONE, 'yyyy-MM-dd');
 
   // Gabungkan semua sheet sumber menjadi satu array {Sheet1!A4:T; Sheet2!A4:T; ...}
-  // Range A:T = 20 kolom (Tanggal sampai UPC/PC STATUS) — cocok dengan jumlah header
-  // di sheet output. TOTAL_COL absensi adalah 22 (A:V); kolom U:V (CATATAN TELAT,
-  // CATATAN PULANG AWAL) tidak ikut ditarik agar tampilan ringkas.
-  const bagianRange = namaSheetSrc.map(n => "'" + n + "'!A4:T").join('; ');
+  // Range A s/d kolom DEVICE (saat ini A:T = 20 kolom, Tanggal sampai UPC/PC
+  // STATUS) — cocok dengan jumlah header di sheet output. TOTAL_COL absensi
+  // adalah 22 (A:V); kolom U:V (CATATAN TELAT, CATATAN PULANG AWAL) tidak ikut
+  // ditarik agar tampilan ringkas.
+  const kolAkhir    = columnToLetter(COL_DEVICE);
+  const bagianRange = namaSheetSrc.map(n => "'" + n + "'!A4:" + kolAkhir).join('; ');
   const dataArray   = namaSheetSrc.length === 1
-    ? "'" + namaSheetSrc[0] + "'!A4:T"
+    ? "'" + namaSheetSrc[0] + "'!A4:" + kolAkhir
     : '{' + bagianRange + '}';
 
+  const colTgl  = 'Col' + COL_TANGGAL;
+  const colNama = 'Col' + COL_NAMA;
   const queryStr =
-    'SELECT * WHERE Col1 >= date \'' + qStart + '\'' +
-    ' AND Col1 <= date \'' + qEnd   + '\'' +
-    ' AND Col3 IS NOT NULL' +
-    ' ORDER BY Col1 ASC, Col3 ASC';
+    'SELECT * WHERE ' + colTgl + ' >= date \'' + qStart + '\'' +
+    ' AND ' + colTgl + ' <= date \'' + qEnd   + '\'' +
+    ' AND ' + colNama + ' IS NOT NULL' +
+    ' ORDER BY ' + colTgl + ' ASC, ' + colNama + ' ASC';
 
   const formula = '=IFERROR(QUERY(' + dataArray + ',"' + queryStr + '",0),"— Tidak ada data dalam rentang ini —")';
 
@@ -933,6 +891,8 @@ function buatSheetRentang() {
   // Header kolom output (A:T = 20 kolom, sama dengan range QUERY di atas).
   // Pakai headers.length (bukan TOTAL_COL) karena output sheet ini hanya A:T
   // sementara TOTAL_COL untuk sheet absensi adalah 22 (A:V).
+  // Label sengaja lebih ringkas dari HEADER_ABSENSI, tapi JUMLAH & URUTANNYA
+  // harus sama dengan kolom A s/d COL_DEVICE.
   const headers = [
     'Tanggal','Hari','Nama','Email',
     'Status','Masuk','Ist.1 Mulai','Ist.1 Selesai',
@@ -979,16 +939,18 @@ function buatSheetRentang() {
   outSheet.getRange(4, 1).setFormula(formula);
 
   // Pre-format kolom agar tampilan langsung benar saat data muncul
-  outSheet.getRange(4, 1,  500, 1).setNumberFormat('DD/MM/YYYY');
-  outSheet.getRange(4, 6,  500, 6).setNumberFormat('HH:mm');     // F:K jam
-  outSheet.getRange(4, 12, 500, 4).setNumberFormat('[h]:mm');    // L:O jam efektif
+  outSheet.getRange(4, COL_TANGGAL, 500, 1).setNumberFormat('DD/MM/YYYY');
+  outSheet.getRange(4, COL_MASUK,   500, _lebarKolom(COL_MASUK, COL_PULANG))
+    .setNumberFormat('HH:mm');     // F:K jam
+  outSheet.getRange(4, COL_EFEKTIF, 500, _lebarKolom(COL_EFEKTIF, COL_OT2))
+    .setNumberFormat('[h]:mm');    // L:O jam efektif
 
   // Warna merah untuk baris hari Minggu. Data diisi lewat rumus QUERY (jumlah
   // baris dinamis), jadi tidak bisa diwarnai manual — pakai conditional
   // formatting yang otomatis berlaku saat kolom B (Hari) = "Sunday".
-  const sundayRange = outSheet.getRange('A4:T2000');
+  const sundayRange = outSheet.getRange('A4:' + kolAkhir + '2000');
   const sundayRule  = SpreadsheetApp.newConditionalFormatRule()
-    .whenFormulaSatisfied('=$B4="Sunday"')
+    .whenFormulaSatisfied('=$' + columnToLetter(COL_HARI) + '4="Sunday"')
     .setBackground('#FFCDD2')
     .setFontColor('#B71C1C')
     .setRanges([sundayRange])
@@ -996,6 +958,9 @@ function buatSheetRentang() {
   const rules = outSheet.getConditionalFormatRules();
   rules.push(sundayRule);
   outSheet.setConditionalFormatRules(rules);
+
+  // Kunci sheet — hanya admin yang boleh edit
+  _proteksiSheetAdminOnly(outSheet);
 
   ui.alert(
     '✅ Sheet berhasil dibuat!\n\n' +
@@ -1005,6 +970,63 @@ function buatSheetRentang() {
     'Jika data sumber diubah, sheet ini langsung update.\n\n' +
     'Sheet sumber (' + namaSheetSrc.length + '):\n' + namaSheetSrc.join('\n')
   );
+}
+
+// ── _proteksiSheetAdminOnly — Kunci seluruh sheet, hanya admin bisa edit ──
+// Buat proteksi tingkat-sheet (whole-sheet protection). Hapus semua editor
+// bawaan lalu tambahkan owner + semua CONFIG.ADMIN_EMAILS. Staf/editor lain
+// tidak bisa mengubah sel manapun di sheet ini, sehingga hasil rekap/data
+// tidak bisa diutak-atik kecuali oleh admin.
+function _proteksiSheetAdminOnly(sheet) {
+  // Hapus proteksi sheet lama agar tidak menumpuk saat sheet di-regenerate
+  const lama = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET);
+  for (const p of lama) p.remove();
+
+  const prot = sheet.protect().setDescription('Admin only — ' + sheet.getName());
+  prot.removeEditors(prot.getEditors());
+  if (prot.canDomainEdit()) prot.setDomainEdit(false);
+
+  // Owner + semua admin tetap bisa edit
+  try { prot.addEditor(Session.getEffectiveUser()); } catch (e) {}
+  for (const adminEmail of CONFIG.ADMIN_EMAILS) {
+    try { prot.addEditor(adminEmail); } catch (e) {}
+  }
+  return prot;
+}
+
+// ── proteksiSheetManual — Kunci 2 sheet (rentang + rekap) yang sudah jadi ──
+// Menerima input nama sheet (pisahkan dengan koma, mis. "Data_Mar-Apr_2026,
+// Rekap_WEB_GajiMar2026"), lalu mengunci tiap sheet agar hanya admin yang
+// bisa edit. Berguna untuk sheet yang sudah terlanjur dibuat sebelum proteksi
+// otomatis diaktifkan.
+function proteksiSheetManual() {
+  _requireAdmin();
+  let ui;
+  try { ui = SpreadsheetApp.getUi(); } catch (e) { return; }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const input = ui.prompt(
+    '🔒 Proteksi Sheet (Admin Only)',
+    'Masukkan nama 2 sheet yang akan dikunci, pisahkan dengan koma:\n\n' +
+    'Contoh:\nData_Mar-Apr_2026, Rekap_WEB_GajiMar2026',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (input.getSelectedButton() !== ui.Button.OK) return;
+
+  const namaSheet = input.getResponseText().split(',')
+    .map(s => s.trim()).filter(s => s !== '');
+  if (namaSheet.length === 0) { ui.alert('❌ Tidak ada nama sheet yang dimasukkan.'); return; }
+
+  const hasil = [];
+  for (const nama of namaSheet) {
+    const sheet = ss.getSheetByName(nama);
+    if (!sheet) { hasil.push('❌ ' + nama + ' — tidak ditemukan'); continue; }
+    _proteksiSheetAdminOnly(sheet);
+    hasil.push('🔒 ' + nama + ' — terkunci (admin only)');
+    Logger.log('proteksiSheetManual: ' + nama + ' dikunci');
+  }
+
+  ui.alert('Hasil proteksi sheet:\n\n' + hasil.join('\n'));
 }
 
 // ── _parseTanggal — Parse "DD/MM/YYYY" → Date ─────────────────────────
